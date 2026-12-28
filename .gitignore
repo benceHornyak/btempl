@@ -1,0 +1,16 @@
+# Binaries
+btempl
+*.exe
+*.out
+*.test
+
+# Coverage
+coverage.out
+*.coverprofile
+
+# OS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
