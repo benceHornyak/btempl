@@ -52,12 +52,13 @@ pub struct Param {
     pub span: Span,
 }
 
-/// A `templ Name(params...) [needs { ... }] [fails { ... }] { body... }` declaration.
+/// A `templ Name[<T, ...>](params...) [needs { ... }] [fails { ... }] { body... }` declaration.
 @derive(std.Eq, std.Show)
 pub struct TemplDecl {
     pub is_pub: bool,
     pub name: str,
     pub name_span: Span,
+    pub type_params: str = "",
     pub params: Vec<Param>,
     pub needs_clauses: Vec<str>,
     pub fails_clauses: Vec<str>,
@@ -184,27 +185,54 @@ pub enum BodyNode {
     },
 }
 
+/// ASCII case-insensitive equality without heap allocation.
+pub fn eq_ascii_ci(a: str, b: str) -> bool {
+    let n = a.len()
+    if n != b.len() {
+        return false
+    }
+    for i in 0..n {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        if ca != cb {
+            let la = if ca >= 'A' && ca <= 'Z' { ca + 32 } else { ca }
+            let lb = if cb >= 'A' && cb <= 'Z' { cb + 32 } else { cb }
+            if la != lb {
+                return false
+            }
+        }
+    }
+    true
+}
+
 /// Returns whether `tag` (ASCII case-insensitive) is an HTML5 void element (no closing tag).
 pub fn is_void_element(tag: str) -> bool {
-    let lower = ascii_lower(tag)
-    match lower {
-        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input"
-        | "link" | "meta" | "param" | "source" | "track" | "wbr" => true,
+    match tag.len() {
+        2 => eq_ascii_ci(tag, "br") || eq_ascii_ci(tag, "hr"),
+        3 => eq_ascii_ci(tag, "col") || eq_ascii_ci(tag, "img") || eq_ascii_ci(tag, "wbr"),
+        4 => eq_ascii_ci(tag, "area") || eq_ascii_ci(tag, "base") || eq_ascii_ci(tag, "link") || eq_ascii_ci(tag, "meta"),
+        5 => eq_ascii_ci(tag, "embed") || eq_ascii_ci(tag, "input") || eq_ascii_ci(tag, "param") || eq_ascii_ci(tag, "track"),
+        6 => eq_ascii_ci(tag, "source"),
         _ => false,
     }
 }
 
 /// Returns whether `tag` is a raw-text HTML element (`<script>` or `<style>`).
 pub fn is_raw_text_element(tag: str) -> bool {
-    let lower = ascii_lower(tag)
-    lower == "script" || lower == "style"
+    match tag.len() {
+        5 => eq_ascii_ci(tag, "style"),
+        6 => eq_ascii_ci(tag, "script"),
+        _ => false,
+    }
 }
 
 /// Returns whether `attr_name` is a URL-bearing HTML attribute requiring URL sanitization.
 pub fn is_url_attribute(attr_name: str) -> bool {
-    let lower = ascii_lower(attr_name)
-    match lower {
-        "href" | "src" | "action" | "formaction" | "cite" | "poster" | "data" | "xlink:href" => true,
+    match attr_name.len() {
+        3 => eq_ascii_ci(attr_name, "src"),
+        4 => eq_ascii_ci(attr_name, "href") || eq_ascii_ci(attr_name, "cite") || eq_ascii_ci(attr_name, "data"),
+        6 => eq_ascii_ci(attr_name, "action") || eq_ascii_ci(attr_name, "poster"),
+        10 => eq_ascii_ci(attr_name, "formaction") || eq_ascii_ci(attr_name, "xlink:href"),
         _ => false,
     }
 }

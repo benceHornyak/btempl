@@ -1,0 +1,82 @@
+namespace btempl
+
+/// Zero-allocation HTML-escaped rendering trait for template interpolation values.
+pub trait Render {
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError }
+}
+
+impl Render for str {
+    @inline
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } {
+        write_escaped_html(mut w, v)?
+    }
+}
+
+impl Render for u8 {
+    @inline
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } {
+        w.write_u64(v.to_u64())?
+    }
+}
+
+impl Render for u16 {
+    @inline
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } {
+        w.write_u64(v.to_u64())?
+    }
+}
+
+impl Render for u32 {
+    @inline
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } {
+        w.write_u64(v.to_u64())?
+    }
+}
+
+impl Render for u64 {
+    @inline
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } {
+        w.write_u64(v)?
+    }
+}
+
+impl Render for i8 {
+    @inline
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } {
+        w.write_i64(v.to_i64())?
+    }
+}
+
+impl Render for i16 {
+    @inline
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } {
+        w.write_i64(v.to_i64())?
+    }
+}
+
+impl Render for i32 {
+    @inline
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } {
+        w.write_i64(v.to_i64())?
+    }
+}
+
+impl Render for i64 {
+    @inline
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } {
+        w.write_i64(v)?
+    }
+}
+
+impl Render for bool {
+    @inline
+    fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } {
+        w.write_str(if v { "true" } else { "false" })?
+    }
+}
+
+/// Renders any `Render` value into `w` with HTML escaping and zero intermediate allocations.
+@inline
+pub fn write_rendered<T: Render>(mut w: Writer, v: T) fails { std.sys.IoError } {
+    v.render_escaped(mut w)?
+}

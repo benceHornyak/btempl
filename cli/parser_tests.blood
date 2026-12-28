@@ -772,3 +772,149 @@ test "error: invalid templ signature missing '(' reports accurate path and line/
     }
     assert ok
 }
+
+// ============================================================================
+// 8. Generic templates & receiver method templates
+// ============================================================================
+
+test "generic template with single bounded type parameter" {
+    let src = """
+namespace app.views
+
+pub templ Table<T: std.Show>(rows: Vec<T>) {
+    <table>
+        for row in rows {
+            <tr><td>{ row }</td></tr>
+        }
+    </table>
+}
+"""
+    let f = parse("views/table.btempl", src)?
+    assert f.items.len() == 2
+    match f.items[1] {
+        .Templ { decl } => {
+            assert decl.is_pub
+            assert decl.name == "Table"
+            assert decl.type_params == "<T: std.Show>"
+            assert decl.params.len() == 1
+            assert decl.params[0].name == "rows"
+            assert decl.params[0].ty == "Vec<T>"
+            assert decl.body.len() == 1
+        }
+        _ => assert false
+    }
+}
+
+test "generic templates with multiple type parameters and nested angle brackets" {
+    let src = """
+pub templ PairList<K, V>(entries: Vec<(K, V)>) {
+    <ul>
+        for (k, v) in entries {
+            <li>{ k }: { v }</li>
+        }
+    </ul>
+}
+
+templ NestedGrid<T: Container<Vec<u64>>, U: btempl.Render>(data: T, cell: U) {
+    <div>{ data }</div>
+}
+"""
+    let f = parse("views/generics.btempl", src)?
+    assert f.items.len() == 2
+
+    match f.items[0] {
+        .Templ { decl } => {
+            assert decl.is_pub
+            assert decl.name == "PairList"
+            assert decl.type_params == "<K, V>"
+            assert decl.params.len() == 1
+            assert decl.params[0].name == "entries"
+            assert decl.params[0].ty == "Vec<(K, V)>"
+        }
+        _ => assert false
+    }
+
+    match f.items[1] {
+        .Templ { decl } => {
+            assert !decl.is_pub
+            assert decl.name == "NestedGrid"
+            assert decl.type_params == "<T: Container<Vec<u64>>, U: btempl.Render>"
+            assert decl.params.len() == 2
+            assert decl.params[0].name == "data"
+            assert decl.params[0].ty == "T"
+            assert decl.params[1].name == "cell"
+            assert decl.params[1].ty == "U"
+        }
+        _ => assert false
+    }
+}
+
+test "receiver method templates with qualified names and optional generics" {
+    let src = """
+pub struct User {
+    pub name: str,
+}
+
+pub templ User.Card(u: User) {
+    <article class="user-card">
+        <h3>{ u.name }</h3>
+    </article>
+}
+
+pub templ User.List<T: std.Show>(u: User, items: Vec<T>) {
+    <section>
+        <h4>{ u.name }</h4>
+        for item in items {
+            <p>{ item }</p>
+        }
+    </section>
+}
+"""
+    let f = parse("views/user.btempl", src)?
+    assert f.items.len() == 3
+
+    match f.items[1] {
+        .Templ { decl } => {
+            assert decl.is_pub
+            assert decl.name == "User.Card"
+            assert decl.type_params == ""
+            assert decl.params.len() == 1
+            assert decl.params[0].name == "u"
+            assert decl.params[0].ty == "User"
+            assert decl.body.len() == 1
+        }
+        _ => assert false
+    }
+
+    match f.items[2] {
+        .Templ { decl } => {
+            assert decl.is_pub
+            assert decl.name == "User.List"
+            assert decl.type_params == "<T: std.Show>"
+            assert decl.params.len() == 2
+            assert decl.params[0].name == "u"
+            assert decl.params[0].ty == "User"
+            assert decl.params[1].name == "items"
+            assert decl.params[1].ty == "Vec<T>"
+        }
+        _ => assert false
+    }
+}
+
+test "error: empty or unclosed generic type parameter list reports ParseError" {
+    let ok_empty = try {
+        parse("err/empty_tp.btempl", "pub templ Bad<>() { <div></div> }")?
+        false
+    } catch {
+        ParseError { message, .. } => message.contains("empty generic type parameter list")
+    }
+    assert ok_empty
+
+    let ok_unclosed = try {
+        parse("err/unclosed_tp.btempl", "pub templ Bad<T: std.Show(x: T) { <div></div> }")?
+        false
+    } catch {
+        ParseError { message, .. } => message.contains("unclosed delimiter")
+    }
+    assert ok_unclosed
+}

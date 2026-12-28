@@ -1,0 +1,147 @@
+namespace btempl
+
+test "Render trait for str, integer primitives, and bool" {
+    let w = Writer.with_capacity(256)
+    let u8_val: u8 = 255
+    let u16_val: u16 = 65535
+    let u32_val: u32 = 4294967295
+    let u64_val: u64 = 18446744073709551615
+    let i8_val: i8 = -128
+    let i16_val: i16 = -32768
+    let i32_val: i32 = -2147483648
+    let i64_val: i64 = -9223372036854775808
+
+    write_rendered(mut w, "<b>Tom & 'Jerry'</b>")?
+    w.write_byte('|')?
+    write_rendered(mut w, u8_val)?
+    w.write_byte(',')?
+    write_rendered(mut w, u16_val)?
+    w.write_byte(',')?
+    write_rendered(mut w, u32_val)?
+    w.write_byte(',')?
+    write_rendered(mut w, u64_val)?
+    w.write_byte('|')?
+    write_rendered(mut w, i8_val)?
+    w.write_byte(',')?
+    write_rendered(mut w, i16_val)?
+    w.write_byte(',')?
+    write_rendered(mut w, i32_val)?
+    w.write_byte(',')?
+    write_rendered(mut w, i64_val)?
+    w.write_byte('|')?
+    write_rendered(mut w, true)?
+    w.write_byte(',')?
+    write_rendered(mut w, false)?
+
+    assert Writer.into_str(move w) == "&lt;b&gt;Tom &amp; &#39;Jerry&#39;&lt;/b&gt;|255,65535,4294967295,18446744073709551615|-128,-32768,-2147483648,-9223372036854775808|true,false"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_render_str(mut w: Writer, s: str) fails { std.sys.IoError } {
+    write_rendered(mut w, s)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_render_u64(mut w: Writer, n: u64) fails { std.sys.IoError } {
+    write_rendered(mut w, n)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_render_i64(mut w: Writer, n: i64) fails { std.sys.IoError } {
+    write_rendered(mut w, n)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_render_bool(mut w: Writer, b: bool) fails { std.sys.IoError } {
+    write_rendered(mut w, b)?
+}
+
+test "zero-alloc budget for write_rendered primitives and str" {
+    let w = Writer.with_capacity(512)
+    zero_alloc_render_str(mut w, "hello <world> & \"friends\"")?
+    zero_alloc_render_u64(mut w, 1234567890)?
+    zero_alloc_render_i64(mut w, -9876543210)?
+    zero_alloc_render_bool(mut w, true)?
+    zero_alloc_render_bool(mut w, false)?
+
+    assert Writer.into_str(move w) == "hello &lt;world&gt; &amp; &quot;friends&quot;1234567890-9876543210truefalse"
+}
+
+layer EvilNonce: CspNonce {
+    fn nonce() -> str {
+        "n\" onclick=\"alert(1)"
+    }
+}
+
+test "CspNonce.Fixed provide and attribute escaping" {
+    provide { CspNonce.Fixed } {
+        let w = Writer.with_capacity(128)
+        w.write_str("<script")?
+        write_nonce_attr(mut w)?
+        w.write_str(">boot()</script>")?
+        assert Writer.into_str(move w) == "<script nonce=\"btempl-fixed-nonce-2026\">boot()</script>"
+    }
+
+    provide { EvilNonce } {
+        let w = Writer.with_capacity(128)
+        w.write_str("<script")?
+        write_nonce_attr(mut w)?
+        w.write_str("></script>")?
+        assert Writer.into_str(move w) == "<script nonce=\"n&quot; onclick=&quot;alert(1)\"></script>"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_stream_chunk_loop(mut w: Writer, mut total_bytes: u64, mut chunks: u64) fails { std.sys.IoError } {
+    let row = "<li>item-0123456789abcdef</li>"
+    for _ in 0..20 {
+        w.write_str(row)?
+        w.flush_if_full(64) { chunk =>
+            total_bytes += chunk.len()
+            chunks += 1
+        }
+    }
+    w.flush_all { chunk =>
+        total_bytes += chunk.len()
+        chunks += 1
+    }
+}
+
+test "Writer.flush_if_full and flush_all chunked streaming" {
+    let w = Writer.with_capacity(128)
+    let out = std.bytes.Bytes.with_capacity(1024)
+    let chunks: u64 = 0
+
+    for i in 0..10u64 {
+        w.write_str("<p>")?
+        write_rendered(mut w, i)?
+        w.write_str("</p>")?
+        w.flush_if_full(24) { chunk =>
+            out.push_bytes(chunk)
+            chunks += 1
+        }
+    }
+    w.flush_all { chunk =>
+        out.push_bytes(chunk)
+        chunks += 1
+    }
+    // Second flush_all on empty writer is a no-op
+    w.flush_all { chunk =>
+        out.push_bytes(chunk)
+        chunks += 1
+    }
+
+    assert w.is_empty()
+    assert chunks >= 3
+    let rendered = std.bytes.Bytes.into_str(move out) ?? ""
+    assert rendered == "<p>0</p><p>1</p><p>2</p><p>3</p><p>4</p><p>5</p><p>6</p><p>7</p><p>8</p><p>9</p>"
+
+    // Verify O(1)-memory zero-alloc streaming once Writer capacity is pre-allocated
+    let sw = Writer.with_capacity(128)
+    let total_bytes: u64 = 0
+    let stream_chunks: u64 = 0
+    zero_alloc_stream_chunk_loop(mut sw, mut total_bytes, mut stream_chunks)?
+    assert sw.is_empty()
+    assert total_bytes == 600
+    assert stream_chunks >= 6
+}

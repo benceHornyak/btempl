@@ -60,3 +60,20 @@ pub fn Writer.to_str(w: Writer) -> str {
 pub fn Writer.into_str(move w: Writer) -> str {
     std.bytes.Bytes.into_str(move w.buf) ?? ""
 }
+
+/// Flushes buffered bytes to `sink` and resets the buffer length (retaining allocated capacity)
+/// whenever the buffered length reaches or exceeds `threshold`.
+pub fn Writer.flush_if_full(mut w: Writer, threshold: u64, sink: ([u8]) -> () fails E) fails E {
+    if w.buf.len() >= threshold && !w.buf.is_empty() {
+        sink(w.buf.view_of())?
+        w.buf.clear()
+    }
+}
+
+/// Flushes all remaining buffered bytes to `sink` and clears the buffer while retaining capacity.
+pub fn Writer.flush_all(mut w: Writer, sink: ([u8]) -> () fails E) fails E {
+    if !w.buf.is_empty() {
+        sink(w.buf.view_of())?
+        w.buf.clear()
+    }
+}

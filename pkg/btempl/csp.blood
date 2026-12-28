@@ -1,0 +1,20 @@
+namespace btempl
+
+/// Effect-enforced Content-Security-Policy (CSP) nonce provider.
+pub service CspNonce {
+    fn nonce() -> str
+}
+
+/// Deterministic CSP nonce layer for tests and reproducible builds.
+pub layer CspNonce.Fixed: CspNonce {
+    fn nonce() -> str {
+        "btempl-fixed-nonce-2026"
+    }
+}
+
+/// Writes an attribute-escaped ` nonce="..."` attribute from the ambient `CspNonce` service.
+pub fn write_nonce_attr(mut w: Writer) needs { CspNonce } fails { std.sys.IoError } {
+    w.write_str(" nonce=\"")?
+    write_escaped_attr(mut w, CspNonce.nonce())?
+    w.write_byte('"')?
+}

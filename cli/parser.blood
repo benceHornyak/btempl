@@ -20,15 +20,12 @@ pub fn parse(path: str, src: str) -> btempl_cli.ast.File fails { ParseError } {
     let brace_depth: u64 = 0
 
     while !l.eof() {
-        if brace_depth == 0 && peek_templ_decl(l) {
-            if l.offset > blood_start_off {
-                let code = l.src[blood_start_off..l.offset].clone()
-                if code.trim().len() > 0 {
-                    items.push(.Blood {
-                        code,
-                        span: btempl_cli.ast.Span.new(blood_start_pos, l.pos()),
-                    })
-                }
+        if brace_depth == 0 && peek_templ_decl_at(l.src, l.offset) {
+            if has_non_ws_in_range(l.src, blood_start_off, l.offset) {
+                items.push(.Blood {
+                    code: l.src[blood_start_off..l.offset].clone(),
+                    span: btempl_cli.ast.Span.new(blood_start_pos, l.pos()),
+                })
             }
             let decl = parse_templ_decl(path, mut l)?
             items.push(.Templ { decl })
@@ -51,20 +48,20 @@ pub fn parse(path: str, src: str) -> btempl_cli.ast.File fails { ParseError } {
             }
             l.advance()
         } else if btempl_cli.lexer.is_ident_start(ch) {
-            l.scan_ident()
+            l.advance()
+            while !l.eof() && btempl_cli.lexer.is_ident_continue(l.peek()) {
+                l.advance()
+            }
         } else {
             l.advance()
         }
     }
 
-    if l.offset > blood_start_off {
-        let tail = l.src[blood_start_off..l.offset].clone()
-        if tail.trim().len() > 0 {
-            items.push(.Blood {
-                code: tail,
-                span: btempl_cli.ast.Span.new(blood_start_pos, l.pos()),
-            })
-        }
+    if has_non_ws_in_range(l.src, blood_start_off, l.offset) {
+        items.push(.Blood {
+            code: l.src[blood_start_off..l.offset].clone(),
+            span: btempl_cli.ast.Span.new(blood_start_pos, l.pos()),
+        })
     }
 
     btempl_cli.ast.File {
@@ -74,23 +71,207 @@ pub fn parse(path: str, src: str) -> btempl_cli.ast.File fails { ParseError } {
     }
 }
 
-priv fn peek_templ_decl(l: btempl_cli.lexer.Lexer) -> bool {
-    let tmp = btempl_cli.lexer.Lexer {
-        src: l.src.clone(),
-        offset: l.offset,
-        line: l.line,
-        col: l.col,
+// ============================================================================
+// Zero-copy offset-based lookahead helpers (borrow `src` directly, zero clones)
+// ============================================================================
+
+priv fn has_non_ws_in_range(src: str, start: u64, end: u64) -> bool {
+    let i = start
+    while i < end {
+        if !btempl_cli.lexer.is_ws(src.byte(i)) {
+            return true
+        }
+        i += 1
     }
-    if tmp.starts_with("pub") && btempl_cli.lexer.is_ws(tmp.peek_at(3)) {
-        tmp.advance_n(3)
-        tmp.skip_ws()
+    false
+}
+
+priv fn peek_at_off(src: str, off: u64) -> u8 {
+    if off >= src.len() {
+        0
+    } else {
+        src.byte(off)
     }
-    if !tmp.starts_with("templ") || !btempl_cli.lexer.is_ws(tmp.peek_at(5)) {
+}
+
+priv fn starts_with_at(src: str, off: u64, needle: str) -> bool {
+    let n = needle.len()
+    if off + n > src.len() {
         return false
     }
-    tmp.advance_n(5)
-    tmp.skip_ws()
-    !tmp.eof() && btempl_cli.lexer.is_ident_start(tmp.peek())
+    for i in 0..n {
+        if src.byte(off + i) != needle.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn skip_ws_at(src: str, off: u64) -> u64 {
+    let i = off
+    let n = src.len()
+    while i < n && btempl_cli.lexer.is_ws(src.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+priv fn skip_horiz_ws_at(src: str, off: u64) -> u64 {
+    let i = off
+    let n = src.len()
+    while i < n && btempl_cli.lexer.is_horiz_ws(src.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+priv fn skip_ident_at(src: str, off: u64) -> u64 {
+    let i = off
+    let n = src.len()
+    if i < n && btempl_cli.lexer.is_ident_start(src.byte(i)) {
+        i += 1
+        while i < n && btempl_cli.lexer.is_ident_continue(src.byte(i)) {
+            i += 1
+        }
+    }
+    i
+}
+
+priv fn skip_qualified_ident_at(src: str, off: u64) -> u64 {
+    let i = skip_ident_at(src, off)
+    if i == off {
+        return off
+    }
+    let n = src.len()
+    while i < n && src.byte(i) == '.' && btempl_cli.lexer.is_ident_start(peek_at_off(src, i + 1)) {
+        i = skip_ident_at(src, i + 1)
+    }
+    i
+}
+
+priv fn skip_blood_string_or_comment_at(src: str, off: u64) -> Option<u64> {
+    let n = src.len()
+    if starts_with_at(src, off, "//") {
+        let i = off + 2
+        while i < n && src.byte(i) != '\n' {
+            i += 1
+        }
+        if i < n && src.byte(i) == '\n' {
+            i += 1
+        }
+        return .Some(i)
+    }
+    if starts_with_at(src, off, "\"\"\"") {
+        let i = off + 3
+        while i < n {
+            if starts_with_at(src, i, "\"\"\"") {
+                return .Some(i + 3)
+            }
+            i += 1
+        }
+        return .None
+    }
+    if peek_at_off(src, off) == 'r' && peek_at_off(src, off + 1) == '"' {
+        let i = off + 2
+        while i < n {
+            if src.byte(i) == '"' {
+                return .Some(i + 1)
+            }
+            i += 1
+        }
+        return .None
+    }
+    if peek_at_off(src, off) == '"' {
+        let i = off + 1
+        while i < n {
+            let ch = src.byte(i)
+            if ch == '\\' {
+                i += 1
+                if i < n {
+                    i += 1
+                }
+            } else if ch == '$' && peek_at_off(src, i + 1) == '{' {
+                let .Some(after) = skip_balanced_at(src, i + 2, '{', '}') else {
+                    return .None
+                }
+                i = after
+            } else if ch == '"' {
+                return .Some(i + 1)
+            } else {
+                i += 1
+            }
+        }
+        return .None
+    }
+    if peek_at_off(src, off) == '\'' {
+        let i = off + 1
+        while i < n {
+            let ch = src.byte(i)
+            if ch == '\\' {
+                i += 1
+                if i < n {
+                    i += 1
+                }
+            } else if ch == '\'' {
+                return .Some(i + 1)
+            } else if ch == '\n' {
+                return .None
+            } else {
+                i += 1
+            }
+        }
+        return .None
+    }
+    .Some(off)
+}
+
+priv fn skip_balanced_at(src: str, off: u64, open: u8, close: u8) -> Option<u64> {
+    let i = off
+    let n = src.len()
+    let depth: u64 = 1
+    while i < n {
+        let .Some(next) = skip_blood_string_or_comment_at(src, i) else {
+            return .None
+        }
+        if next > i {
+            i = next
+            continue
+        }
+        let ch = src.byte(i)
+        if ch == open {
+            depth += 1
+            i += 1
+        } else if ch == close {
+            depth -= 1
+            i += 1
+            if depth == 0 {
+                return .Some(i)
+            }
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+priv fn peek_templ_decl_at(src: str, off: u64) -> bool {
+    let i = off
+    if starts_with_at(src, i, "pub") && btempl_cli.lexer.is_ws(peek_at_off(src, i + 3)) {
+        i = skip_ws_at(src, i + 3)
+    }
+    if !starts_with_at(src, i, "templ") || !btempl_cli.lexer.is_ws(peek_at_off(src, i + 5)) {
+        return false
+    }
+    i = skip_ws_at(src, i + 5)
+    let after_name = skip_qualified_ident_at(src, i)
+    if after_name == i {
+        return false
+    }
+    let j = skip_ws_at(src, after_name)
+    if peek_at_off(src, j) == '<' {
+        let _ = skip_balanced_at(src, j + 1, '<', '>')
+    }
+    true
 }
 
 priv fn parse_templ_decl(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.TemplDecl fails { ParseError } {
@@ -112,7 +293,7 @@ priv fn parse_templ_decl(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli
     l.skip_ws()
 
     let name_start = l.pos()
-    let name = l.scan_ident()
+    let name = l.scan_qualified_ident()
     if name.is_empty() {
         fail ParseError {
             path: path.clone(),
@@ -122,6 +303,23 @@ priv fn parse_templ_decl(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli
     }
     let name_span = btempl_cli.ast.Span.new(name_start, l.pos())
     l.skip_ws()
+
+    let type_params = ""
+    if l.peek() == '<' {
+        let tp_start = l.pos()
+        l.advance()
+        let inner = lex_balanced(path, mut l, '<', '>')?
+        let trimmed = inner.trim()
+        if trimmed.is_empty() {
+            fail ParseError {
+                path: path.clone(),
+                message: "empty generic type parameter list for template '${name}'",
+                span: btempl_cli.ast.Span.new(tp_start, l.pos()),
+            }
+        }
+        type_params = "<${trimmed}>"
+        l.skip_ws()
+    }
 
     if l.peek() != '(' {
         fail ParseError {
@@ -199,6 +397,7 @@ priv fn parse_templ_decl(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli
         is_pub,
         name,
         name_span,
+        type_params,
         params,
         needs_clauses,
         fails_clauses,
@@ -297,7 +496,7 @@ priv fn parse_params(path: str, mut l: btempl_cli.lexer.Lexer) -> Vec<btempl_cli
             }
             l.advance()
         }
-        let ty = l.src[ty_start_off..l.offset].trim().clone()
+        let ty = l.src[ty_start_off..l.offset].trim()
         if ty.is_empty() {
             fail ParseError {
                 path: path.clone(),
@@ -441,31 +640,31 @@ priv fn parse_body(path: str, mut l: btempl_cli.lexer.Lexer, stop_tag: str) -> V
             continue
         }
 
-        if ch == '@' && looks_like_at_directive(l) {
+        if ch == '@' && looks_like_at_directive_at(l.src, l.offset) {
             nodes.push(parse_at_node(path, mut l)?)
             at_stmt_start = false
             continue
         }
 
-        if at_stmt_start && looks_like_if_stmt(l) {
+        if at_stmt_start && looks_like_if_stmt_at(l.src, l.offset) {
             nodes.push(parse_if_stmt(path, mut l)?)
             at_stmt_start = true
             continue
         }
 
-        if at_stmt_start && looks_like_for_stmt(l) {
+        if at_stmt_start && looks_like_for_stmt_at(l.src, l.offset) {
             nodes.push(parse_for_stmt(path, mut l)?)
             at_stmt_start = true
             continue
         }
 
-        if at_stmt_start && looks_like_match_stmt(l) {
+        if at_stmt_start && looks_like_match_stmt_at(l.src, l.offset) {
             nodes.push(parse_match_stmt(path, mut l)?)
             at_stmt_start = true
             continue
         }
 
-        if at_stmt_start && looks_like_let_stmt(l) {
+        if at_stmt_start && looks_like_let_stmt_at(l.src, l.offset) {
             nodes.push(parse_let_stmt(path, mut l)?)
             at_stmt_start = true
             continue
@@ -566,7 +765,7 @@ priv fn parse_element(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.as
                     span: btempl_cli.ast.Span.new(a_start, l.pos()),
                 }
             }
-            let expr = trimmed[0..(trimmed.len() - 3)].trim().clone()
+            let expr = trimmed[0..(trimmed.len() - 3)].trim()
             attrs.push(btempl_cli.ast.Attribute {
                 kind: .Spread,
                 name: "",
@@ -689,7 +888,7 @@ priv fn parse_element(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.as
     }
     l.advance()
 
-    if btempl_cli.ast.ascii_lower(close_tag) != btempl_cli.ast.ascii_lower(tag) {
+    if !btempl_cli.ast.eq_ascii_ci(close_tag, tag) {
         fail ParseError {
             path: path.clone(),
             message: "mismatched closing tag '</${close_tag}>', expected '</${tag}>'",
@@ -786,33 +985,30 @@ priv fn parse_double_quoted_attr(
                 l.advance()
             }
         } else if ch == '"' {
-            if l.offset > lit_start_off {
-                parts.push(btempl_cli.ast.AttrPart {
-                    is_expr: false,
-                    value: l.src[lit_start_off..l.offset].clone(),
-                    span: btempl_cli.ast.Span.new(lit_start_pos, l.pos()),
-                })
-            }
+            let end_off = l.offset
+            let end_pos = l.pos()
             l.advance()
-            if has_expr {
+            if !has_expr {
                 return btempl_cli.ast.Attribute {
-                    kind: .Mixed,
+                    kind: .Static,
                     name: name.clone(),
-                    value: "",
-                    parts,
+                    value: l.src[lit_start_off..end_off].clone(),
+                    parts: [],
                     span: btempl_cli.ast.Span.new(a_start, l.pos()),
                 }
             }
-            let val = if parts.len() == 1 {
-                parts[0].value.clone()
-            } else {
-                ""
+            if end_off > lit_start_off {
+                parts.push(btempl_cli.ast.AttrPart {
+                    is_expr: false,
+                    value: l.src[lit_start_off..end_off].clone(),
+                    span: btempl_cli.ast.Span.new(lit_start_pos, end_pos),
+                })
             }
             return btempl_cli.ast.Attribute {
-                kind: .Static,
+                kind: .Mixed,
                 name: name.clone(),
-                value: val,
-                parts: [],
+                value: "",
+                parts,
                 span: btempl_cli.ast.Span.new(a_start, l.pos()),
             }
         } else if ch == '{' {
@@ -869,23 +1065,16 @@ priv fn parse_braced_node(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cl
     }
 }
 
-priv fn looks_like_at_directive(l: btempl_cli.lexer.Lexer) -> bool {
-    if l.peek() != '@' {
+priv fn looks_like_at_directive_at(src: str, off: u64) -> bool {
+    if peek_at_off(src, off) != '@' {
         return false
     }
-    let tmp = btempl_cli.lexer.Lexer {
-        src: l.src.clone(),
-        offset: l.offset,
-        line: l.line,
-        col: l.col,
-    }
-    tmp.advance()
-    let name = tmp.scan_qualified_ident()
-    if name.is_empty() {
+    let after_name = skip_qualified_ident_at(src, off + 1)
+    if after_name == off + 1 {
         return false
     }
-    tmp.skip_horiz_ws()
-    tmp.peek() == '('
+    let after_ws = skip_horiz_ws_at(src, after_name)
+    peek_at_off(src, after_ws) == '('
 }
 
 priv fn parse_at_node(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
@@ -962,200 +1151,182 @@ priv fn parse_at_node(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.as
     }
 }
 
-priv fn looks_like_if_stmt(l: btempl_cli.lexer.Lexer) -> bool {
-    if !l.starts_with("if") || !btempl_cli.lexer.is_ws(l.peek_at(2)) {
+priv fn looks_like_if_stmt_at(src: str, off: u64) -> bool {
+    if !starts_with_at(src, off, "if") || !btempl_cli.lexer.is_ws(peek_at_off(src, off + 2)) {
         return false
     }
-    line_has_header_brace(l, 2)
+    line_has_header_brace_at(src, off + 2)
 }
 
-priv fn looks_like_match_stmt(l: btempl_cli.lexer.Lexer) -> bool {
-    if !l.starts_with("match") || !btempl_cli.lexer.is_ws(l.peek_at(5)) {
+priv fn looks_like_match_stmt_at(src: str, off: u64) -> bool {
+    if !starts_with_at(src, off, "match") || !btempl_cli.lexer.is_ws(peek_at_off(src, off + 5)) {
         return false
     }
-    line_has_header_brace(l, 5)
+    line_has_header_brace_at(src, off + 5)
 }
 
-priv fn looks_like_for_stmt(l: btempl_cli.lexer.Lexer) -> bool {
-    if !l.starts_with("for") || !btempl_cli.lexer.is_ws(l.peek_at(3)) {
+priv fn looks_like_for_stmt_at(src: str, off: u64) -> bool {
+    if !starts_with_at(src, off, "for") || !btempl_cli.lexer.is_ws(peek_at_off(src, off + 3)) {
         return false
     }
-    let tmp = btempl_cli.lexer.Lexer {
-        src: l.src.clone(),
-        offset: l.offset,
-        line: l.line,
-        col: l.col,
-    }
-    tmp.advance_n(3)
+    let i = off + 3
+    let n = src.len()
     let paren_depth: u64 = 0
     let bracket_depth: u64 = 0
     let saw_in = false
-    while !tmp.eof() {
-        let ch = tmp.peek()
+    while i < n {
+        let ch = src.byte(i)
         if ch == '\n' || ch == '}' {
             return false
         }
         if ch == '<' && paren_depth == 0 && bracket_depth == 0 {
             // HTML tag on line, unless part of comparison; stop if followed by tag start
-            let next = tmp.peek_at(1)
+            let next = peek_at_off(src, i + 1)
             if next == '/' || btempl_cli.lexer.is_ident_start(next) {
                 return false
             }
         }
         if ch == '"' || ch == '\'' {
-            let ok = try {
-                tmp.skip_blood_string_or_comment()?
-            } catch {
-                btempl_cli.lexer.LexError { .. } => return false
+            let .Some(after) = skip_blood_string_or_comment_at(src, i) else {
+                return false
             }
-            if ok {
+            if after > i {
+                i = after
                 continue
             }
         }
         if ch == '(' {
             paren_depth += 1
-            tmp.advance()
+            i += 1
         } else if ch == ')' {
             if paren_depth > 0 {
                 paren_depth -= 1
             }
-            tmp.advance()
+            i += 1
         } else if ch == '[' {
             bracket_depth += 1
-            tmp.advance()
+            i += 1
         } else if ch == ']' {
             if bracket_depth > 0 {
                 bracket_depth -= 1
             }
-            tmp.advance()
+            i += 1
         } else if ch == '{' && paren_depth == 0 && bracket_depth == 0 {
             return saw_in
-        } else if paren_depth == 0 && bracket_depth == 0 && tmp.starts_with("in") && btempl_cli.lexer.is_ws(tmp.peek_at(2)) {
-            let prev_ok = tmp.offset > 0 && (btempl_cli.lexer.is_ws(tmp.src.byte(tmp.offset - 1)) || tmp.src.byte(tmp.offset - 1) == ')')
+        } else if paren_depth == 0 && bracket_depth == 0 && starts_with_at(src, i, "in") && btempl_cli.lexer.is_ws(peek_at_off(src, i + 2)) {
+            let prev_ok = i > 0 && (btempl_cli.lexer.is_ws(src.byte(i - 1)) || src.byte(i - 1) == ')')
             if prev_ok {
                 saw_in = true
             }
-            tmp.advance_n(2)
+            i += 2
         } else if btempl_cli.lexer.is_ident_start(ch) {
-            tmp.scan_ident()
+            i = skip_ident_at(src, i)
         } else {
-            tmp.advance()
+            i += 1
         }
     }
     false
 }
 
-priv fn looks_like_let_stmt(l: btempl_cli.lexer.Lexer) -> bool {
-    if !l.starts_with("let") || !btempl_cli.lexer.is_ws(l.peek_at(3)) {
+priv fn looks_like_let_stmt_at(src: str, off: u64) -> bool {
+    if !starts_with_at(src, off, "let") || !btempl_cli.lexer.is_ws(peek_at_off(src, off + 3)) {
         return false
     }
-    let tmp = btempl_cli.lexer.Lexer {
-        src: l.src.clone(),
-        offset: l.offset,
-        line: l.line,
-        col: l.col,
-    }
-    tmp.advance_n(3)
+    let i = off + 3
+    let n = src.len()
     let paren_depth: u64 = 0
     let bracket_depth: u64 = 0
     let brace_depth: u64 = 0
-    while !tmp.eof() {
-        let ch = tmp.peek()
+    while i < n {
+        let ch = src.byte(i)
         if ch == '\n' {
             return false
         }
         if ch == '"' || ch == '\'' {
-            let ok = try {
-                tmp.skip_blood_string_or_comment()?
-            } catch {
-                btempl_cli.lexer.LexError { .. } => return false
+            let .Some(after) = skip_blood_string_or_comment_at(src, i) else {
+                return false
             }
-            if ok {
+            if after > i {
+                i = after
                 continue
             }
         }
         if ch == '(' {
             paren_depth += 1
-            tmp.advance()
+            i += 1
         } else if ch == ')' {
             if paren_depth > 0 {
                 paren_depth -= 1
             }
-            tmp.advance()
+            i += 1
         } else if ch == '[' {
             bracket_depth += 1
-            tmp.advance()
+            i += 1
         } else if ch == ']' {
             if bracket_depth > 0 {
                 bracket_depth -= 1
             }
-            tmp.advance()
+            i += 1
         } else if ch == '{' {
             brace_depth += 1
-            tmp.advance()
+            i += 1
         } else if ch == '}' {
             if brace_depth == 0 {
                 return false
             }
             brace_depth -= 1
-            tmp.advance()
+            i += 1
         } else if ch == '=' && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 {
-            if tmp.peek_at(1) != '=' {
+            if peek_at_off(src, i + 1) != '=' {
                 return true
             }
-            tmp.advance_n(2)
+            i += 2
         } else {
-            tmp.advance()
+            i += 1
         }
     }
     false
 }
 
-priv fn line_has_header_brace(l: btempl_cli.lexer.Lexer, skip_kw: u64) -> bool {
-    let tmp = btempl_cli.lexer.Lexer {
-        src: l.src.clone(),
-        offset: l.offset,
-        line: l.line,
-        col: l.col,
-    }
-    tmp.advance_n(skip_kw)
+priv fn line_has_header_brace_at(src: str, start: u64) -> bool {
+    let i = start
+    let n = src.len()
     let paren_depth: u64 = 0
     let bracket_depth: u64 = 0
-    while !tmp.eof() {
-        let ch = tmp.peek()
+    while i < n {
+        let ch = src.byte(i)
         if ch == '\n' || ch == '}' {
             return false
         }
         if ch == '"' || ch == '\'' {
-            let ok = try {
-                tmp.skip_blood_string_or_comment()?
-            } catch {
-                btempl_cli.lexer.LexError { .. } => return false
+            let .Some(after) = skip_blood_string_or_comment_at(src, i) else {
+                return false
             }
-            if ok {
+            if after > i {
+                i = after
                 continue
             }
         }
         if ch == '(' {
             paren_depth += 1
-            tmp.advance()
+            i += 1
         } else if ch == ')' {
             if paren_depth > 0 {
                 paren_depth -= 1
             }
-            tmp.advance()
+            i += 1
         } else if ch == '[' {
             bracket_depth += 1
-            tmp.advance()
+            i += 1
         } else if ch == ']' {
             if bracket_depth > 0 {
                 bracket_depth -= 1
             }
-            tmp.advance()
+            i += 1
         } else if ch == '{' && paren_depth == 0 && bracket_depth == 0 {
             return true
         } else {
-            tmp.advance()
+            i += 1
         }
     }
     false
@@ -1188,7 +1359,7 @@ priv fn scan_header_until_brace(path: str, mut l: btempl_cli.lexer.Lexer, what: 
             }
             l.advance()
         } else if ch == '{' && paren_depth == 0 && bracket_depth == 0 {
-            return l.src[start_off..l.offset].trim().clone()
+            return l.src[start_off..l.offset].trim()
         } else {
             l.advance()
         }
@@ -1311,8 +1482,8 @@ priv fn parse_for_stmt(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.a
             span: header_span,
         }
     }
-    let binding = header[0..split_idx].trim().clone()
-    let iter_expr = header[(split_idx + 2)..header.len()].trim().clone()
+    let binding = header[0..split_idx].trim()
+    let iter_expr = header[(split_idx + 2)..header.len()].trim()
     if binding.is_empty() || iter_expr.is_empty() {
         fail ParseError {
             path: path.clone(),
@@ -1342,59 +1513,59 @@ priv fn parse_for_stmt(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.a
 }
 
 priv fn find_for_in_keyword(header: str) -> u64 {
-    let tmp = btempl_cli.lexer.Lexer.new(header)
+    let i: u64 = 0
+    let n = header.len()
     let paren_depth: u64 = 0
     let bracket_depth: u64 = 0
     let brace_depth: u64 = 0
-    while !tmp.eof() {
-        let ch = tmp.peek()
+    while i < n {
+        let ch = header.byte(i)
         if ch == '"' || ch == '\'' {
-            let ok = try {
-                tmp.skip_blood_string_or_comment()?
-            } catch {
-                btempl_cli.lexer.LexError { .. } => return header.len()
+            let .Some(after) = skip_blood_string_or_comment_at(header, i) else {
+                return n
             }
-            if ok {
+            if after > i {
+                i = after
                 continue
             }
         }
         if ch == '(' {
             paren_depth += 1
-            tmp.advance()
+            i += 1
         } else if ch == ')' {
             if paren_depth > 0 {
                 paren_depth -= 1
             }
-            tmp.advance()
+            i += 1
         } else if ch == '[' {
             bracket_depth += 1
-            tmp.advance()
+            i += 1
         } else if ch == ']' {
             if bracket_depth > 0 {
                 bracket_depth -= 1
             }
-            tmp.advance()
+            i += 1
         } else if ch == '{' {
             brace_depth += 1
-            tmp.advance()
+            i += 1
         } else if ch == '}' {
             if brace_depth > 0 {
                 brace_depth -= 1
             }
-            tmp.advance()
-        } else if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && tmp.starts_with("in") && btempl_cli.lexer.is_ws(tmp.peek_at(2)) {
-            let prev_ok = tmp.offset > 0 && (btempl_cli.lexer.is_ws(header.byte(tmp.offset - 1)) || header.byte(tmp.offset - 1) == ')')
+            i += 1
+        } else if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && starts_with_at(header, i, "in") && btempl_cli.lexer.is_ws(peek_at_off(header, i + 2)) {
+            let prev_ok = i > 0 && (btempl_cli.lexer.is_ws(header.byte(i - 1)) || header.byte(i - 1) == ')')
             if prev_ok {
-                return tmp.offset
+                return i
             }
-            tmp.advance_n(2)
+            i += 2
         } else if btempl_cli.lexer.is_ident_start(ch) {
-            tmp.scan_ident()
+            i = skip_ident_at(header, i)
         } else {
-            tmp.advance()
+            i += 1
         }
     }
-    header.len()
+    n
 }
 
 priv fn parse_match_stmt(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
@@ -1472,7 +1643,7 @@ priv fn parse_match_stmt(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli
                 span: btempl_cli.ast.Span.new(arm_start, l.pos()),
             }
         }
-        let pattern = l.src[pat_start_off..l.offset].trim().clone()
+        let pattern = l.src[pat_start_off..l.offset].trim()
         let pattern_span = btempl_cli.ast.Span.new(pat_start, l.pos())
         l.advance_n(2) // '=>'
         l.skip_ws()
@@ -1491,7 +1662,7 @@ priv fn parse_match_stmt(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli
             l.advance()
         } else if l.peek() == '<' {
             arm_body.push(parse_element(path, mut l)?)
-        } else if l.peek() == '@' && looks_like_at_directive(l) {
+        } else if l.peek() == '@' && looks_like_at_directive_at(l.src, l.offset) {
             arm_body.push(parse_at_node(path, mut l)?)
         } else {
             fail ParseError {
@@ -1561,9 +1732,9 @@ priv fn parse_let_stmt(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.a
         l.advance()
     }
 
-    let raw = l.src[start_off..l.offset].trim().clone()
+    let raw = l.src[start_off..l.offset].trim()
     let code = if raw.ends_with(";") {
-        raw[0..(raw.len() - 1)].trim().clone()
+        raw[0..(raw.len() - 1)].trim()
     } else {
         raw
     }
@@ -1583,29 +1754,23 @@ priv fn parse_text(mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode {
         if ch == '<' || ch == '{' || ch == '}' {
             break
         }
-        if ch == '@' && looks_like_at_directive(l) {
+        if ch == '@' && looks_like_at_directive_at(l.src, l.offset) {
             break
         }
         if ch == '\n' {
             // Stop before newline if the next line starts a tag, block close, comment, directive, or Blood statement.
-            let tmp = btempl_cli.lexer.Lexer {
-                src: l.src.clone(),
-                offset: l.offset,
-                line: l.line,
-                col: l.col,
-            }
-            tmp.advance()
-            tmp.skip_horiz_ws()
-            if tmp.eof()
-                || tmp.peek() == '<'
-                || tmp.peek() == '}'
-                || tmp.peek() == '{'
-                || tmp.starts_with("//")
-                || (tmp.peek() == '@' && looks_like_at_directive(tmp))
-                || looks_like_if_stmt(tmp)
-                || looks_like_for_stmt(tmp)
-                || looks_like_match_stmt(tmp)
-                || looks_like_let_stmt(tmp) {
+            let next_off = skip_horiz_ws_at(l.src, l.offset + 1)
+            let next_ch = peek_at_off(l.src, next_off)
+            if next_off >= l.src.len()
+                || next_ch == '<'
+                || next_ch == '}'
+                || next_ch == '{'
+                || starts_with_at(l.src, next_off, "//")
+                || (next_ch == '@' && looks_like_at_directive_at(l.src, next_off))
+                || looks_like_if_stmt_at(l.src, next_off)
+                || looks_like_for_stmt_at(l.src, next_off)
+                || looks_like_match_stmt_at(l.src, next_off)
+                || looks_like_let_stmt_at(l.src, next_off) {
                 break
             }
         }

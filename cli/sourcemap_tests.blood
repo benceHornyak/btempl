@@ -203,3 +203,134 @@ test "from_json fails with std.json.Bad on malformed JSON" {
         assert failed
     }
 }
+
+test "binary search lookup on large sorted SourceMap matches exact, fallback, and miss cases" {
+    let sm = SourceMap.new("large.btempl", "large_templ.blood")
+    // 64 lines, 4 spans per line = 256 monotonically sorted mappings
+    for line in 1..=64 {
+        for slot in 0..4 {
+            let src_col = 4 + slot * 16
+            let gen_line = line * 2 + 10
+            let gen_col = 8 + slot * 20
+            sm.add(line, src_col, gen_line, gen_col, 6)
+        }
+    }
+
+    assert sm.src_sorted
+    assert sm.gen_sorted
+    assert sm.mappings.len() == 256
+
+    for line in 1..=64 {
+        let gen_line = line * 2 + 10
+        // Before first mapping on line -> .None
+        assert sm.src_to_gen(line, 1).is_none()
+        assert sm.gen_to_src(gen_line, 7).is_none()
+
+        for slot in 0..4 {
+            let src_col = 4 + slot * 16
+            let gen_col = 8 + slot * 20
+            // Exact start, mid, end
+            assert sm.src_to_gen(line, src_col) == .Some(pos(gen_line, gen_col))
+            assert sm.src_to_gen(line, src_col + 3) == .Some(pos(gen_line, gen_col + 3))
+            assert sm.src_to_gen(line, src_col + 6) == .Some(pos(gen_line, gen_col + 6))
+            assert sm.gen_to_src(gen_line, gen_col) == .Some(pos(line, src_col))
+            assert sm.gen_to_src(gen_line, gen_col + 3) == .Some(pos(line, src_col + 3))
+            assert sm.gen_to_src(gen_line, gen_col + 6) == .Some(pos(line, src_col + 6))
+            // Gap after span falls back to this slot preserving delta
+            assert sm.src_to_gen(line, src_col + 10) == .Some(pos(gen_line, gen_col + 10))
+            assert sm.gen_to_src(gen_line, gen_col + 10) == .Some(pos(line, src_col + 10))
+        }
+    }
+
+    // Unmapped lines
+    assert sm.src_to_gen(0, 1).is_none()
+    assert sm.src_to_gen(65, 4).is_none()
+    assert sm.gen_to_src(11, 8).is_none()
+    assert sm.gen_to_src(200, 8).is_none()
+}
+
+test "sorted binary search handles nested spans and duplicate start columns in both directions" {
+    let sm = SourceMap.new("nested_both.btempl", "nested_both_templ.blood")
+    // Nested on both src and gen sides, inserted in sorted order
+    sm.add(2, 5, 10, 5, 20)   // [5..=25]
+    sm.add(2, 10, 10, 10, 5)  // [10..=15]
+    assert sm.src_sorted
+    assert sm.gen_sorted
+
+    // Inside inner span
+    assert sm.src_to_gen(2, 12) == .Some(pos(10, 12))
+    assert sm.gen_to_src(10, 12) == .Some(pos(2, 12))
+    // Past inner span but inside outer span -> exact outer span wins
+    assert sm.src_to_gen(2, 20) == .Some(pos(10, 20))
+    assert sm.gen_to_src(10, 20) == .Some(pos(2, 20))
+    // Past both spans -> nearest preceding (inner span at col 10) wins
+    assert sm.src_to_gen(2, 30) == .Some(pos(10, 30))
+    assert sm.gen_to_src(10, 30) == .Some(pos(2, 30))
+
+    // Duplicate start columns: later entry wins on exact match
+    let dup = SourceMap.new("dup.btempl", "dup_templ.blood")
+    dup.add(1, 5, 10, 5, 10)
+    dup.add(1, 5, 20, 5, 10)
+    assert dup.src_sorted
+    assert dup.gen_sorted
+    assert dup.src_to_gen(1, 8) == .Some(pos(20, 8))
+}
+
+test "out-of-order sortedness tracking and minimal JSON wire format round-trip" {
+    let sm = SourceMap.new("ooo.btempl", "ooo_templ.blood")
+    sm.add(5, 10, 1, 10, 4)
+    sm.add(2, 10, 2, 10, 4)
+    assert !sm.src_sorted
+    assert sm.gen_sorted
+
+    // Clean wire JSON should contain core fields without internal flags
+    let encoded = sm.to_json()
+    assert !encoded.contains("src_sorted")
+    assert !encoded.contains("gen_sorted")
+
+    // Decoding recomputes sortedness flags so lookups & equality match
+    let decoded = SourceMap.from_json(encoded) catch {
+        std.json.Bad { .. } => {
+            assert false
+            SourceMap.new("", "")
+        }
+    }
+    assert decoded == sm
+    assert !decoded.src_sorted
+    assert decoded.gen_sorted
+    assert decoded.src_to_gen(2, 12) == .Some(pos(2, 12))
+    assert decoded.src_to_gen(5, 12) == .Some(pos(1, 12))
+    assert decoded.gen_to_src(1, 12) == .Some(pos(5, 12))
+    assert decoded.gen_to_src(2, 12) == .Some(pos(2, 12))
+}
+
+test "binary search handles high line numbers beyond line-index cap" {
+    let sm = SourceMap.new("huge.btempl", "huge_templ.blood")
+    sm.add(10, 5, 20, 8, 4)
+    sm.add(5000, 4, 8000, 10, 6)
+    sm.add(5000, 20, 8000, 30, 8)
+    sm.add(10000, 1, 15000, 2, 12)
+    assert sm.src_sorted
+    assert sm.gen_sorted
+
+    // Indexed low line
+    assert sm.src_to_gen(10, 7) == .Some(pos(20, 10))
+    assert sm.gen_to_src(20, 10) == .Some(pos(10, 7))
+    // High line > 4096 via full O(log N) binary search
+    assert sm.src_to_gen(5000, 6) == .Some(pos(8000, 12))
+    assert sm.src_to_gen(5000, 15) == .Some(pos(8000, 21))
+    assert sm.src_to_gen(5000, 24) == .Some(pos(8000, 34))
+    assert sm.src_to_gen(5000, 2).is_none()
+    assert sm.src_to_gen(7500, 1).is_none()
+    assert sm.src_to_gen(20000, 1).is_none()
+
+    assert sm.gen_to_src(8000, 12) == .Some(pos(5000, 6))
+    assert sm.gen_to_src(8000, 21) == .Some(pos(5000, 15))
+    assert sm.gen_to_src(8000, 34) == .Some(pos(5000, 24))
+    assert sm.gen_to_src(8000, 5).is_none()
+    assert sm.gen_to_src(12000, 1).is_none()
+    assert sm.gen_to_src(20000, 1).is_none()
+
+    assert sm.src_to_gen(10000, 5) == .Some(pos(15000, 6))
+    assert sm.gen_to_src(15000, 6) == .Some(pos(10000, 5))
+}

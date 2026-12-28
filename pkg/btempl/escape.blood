@@ -1,57 +1,226 @@
 namespace btempl
 
-priv fn push_escaped_html(mut b: std.bytes.Bytes, s: str) {
-    let n = s.len()
-    let start: u64 = 0
-    for i in 0..n {
-        let ch = s.byte(i)
-        let esc = match ch {
-            '&' => "&amp;"
-            '<' => "&lt;"
-            '>' => "&gt;"
-            '"' => "&quot;"
-            '\'' => "&#39;"
-            _ => ""
-        }
-        if !esc.is_empty() {
-            if i > start {
-                b.push_str_range(s, start, i - start)
+@derive(Copy)
+priv struct NibbleMask {
+    priv low: [u8; 16]
+    priv high: [u8; 16]
+}
+
+@inline
+priv fn html_special_entity(b: u8) -> Option<str> {
+    match b {
+        '&' => .Some("&amp;"),
+        '<' => .Some("&lt;"),
+        '>' => .Some("&gt;"),
+        '"' => .Some("&quot;"),
+        '\'' => .Some("&#39;"),
+        _ => .None,
+    }
+}
+
+priv fn build_html_stop_mask() -> NibbleMask {
+    let mask = NibbleMask { low: [0; 16], high: [0; 16] }
+    let bit_idx: u8 = 0
+    for hi in 0..16u64 {
+        let used = false
+        for lo in 0..16u64 {
+            let b = ((hi << 4) | lo).to_u8()
+            if html_special_entity(b) is .Some(_) {
+                assert bit_idx < 8
+                let bit: u8 = 1u8 << bit_idx
+                mask.low[lo] = mask.low[lo] | bit
+                used = true
             }
-            b.push_str(esc)
-            start = i + 1
+        }
+        if used {
+            mask.high[hi] = 1u8 << bit_idx
+            bit_idx += 1
         }
     }
-    if start < n {
-        b.push_str_range(s, start, n - start)
+    mask
+}
+
+priv const HTML_STOP: NibbleMask = build_html_stop_mask()
+priv const HTML_STOP_LOW: [u8; 16] = HTML_STOP.low
+priv const HTML_STOP_HIGH: [u8; 16] = HTML_STOP.high
+
+@inline
+priv fn attr_special_entity(b: u8) -> Option<str> {
+    match b {
+        '&' => .Some("&amp;"),
+        '<' => .Some("&lt;"),
+        '>' => .Some("&gt;"),
+        '"' => .Some("&quot;"),
+        '\'' => .Some("&#39;"),
+        '`' => .Some("&#96;"),
+        '\n' => .Some("&#10;"),
+        '\r' => .Some("&#13;"),
+        '\t' => .Some("&#9;"),
+        '\0' => .Some("&#65533;"),
+        _ => .None,
+    }
+}
+
+priv fn build_attr_stop_mask() -> NibbleMask {
+    let mask = NibbleMask { low: [0; 16], high: [0; 16] }
+    let bit_idx: u8 = 0
+    for hi in 0..16u64 {
+        let used = false
+        for lo in 0..16u64 {
+            let b = ((hi << 4) | lo).to_u8()
+            if attr_special_entity(b) is .Some(_) {
+                assert bit_idx < 8
+                let bit: u8 = 1u8 << bit_idx
+                mask.low[lo] = mask.low[lo] | bit
+                used = true
+            }
+        }
+        if used {
+            mask.high[hi] = 1u8 << bit_idx
+            bit_idx += 1
+        }
+    }
+    mask
+}
+
+priv const ATTR_STOP: NibbleMask = build_attr_stop_mask()
+priv const ATTR_STOP_LOW: [u8; 16] = ATTR_STOP.low
+priv const ATTR_STOP_HIGH: [u8; 16] = ATTR_STOP.high
+
+@inline
+priv fn is_json_script_stop_byte(b: u8) -> bool {
+    b == '<' || b == '>' || b == '&' || b == 0xE2
+}
+
+priv fn build_json_script_stop_mask() -> NibbleMask {
+    let mask = NibbleMask { low: [0; 16], high: [0; 16] }
+    let bit_idx: u8 = 0
+    for hi in 0..16u64 {
+        let used = false
+        for lo in 0..16u64 {
+            let b = ((hi << 4) | lo).to_u8()
+            if is_json_script_stop_byte(b) {
+                assert bit_idx < 8
+                let bit: u8 = 1u8 << bit_idx
+                mask.low[lo] = mask.low[lo] | bit
+                used = true
+            }
+        }
+        if used {
+            mask.high[hi] = 1u8 << bit_idx
+            bit_idx += 1
+        }
+    }
+    mask
+}
+
+priv const JSON_SCRIPT_STOP: NibbleMask = build_json_script_stop_mask()
+priv const JSON_SCRIPT_STOP_LOW: [u8; 16] = JSON_SCRIPT_STOP.low
+priv const JSON_SCRIPT_STOP_HIGH: [u8; 16] = JSON_SCRIPT_STOP.high
+
+priv fn push_escaped_html(mut b: std.bytes.Bytes, s: str) {
+    let sb: [u8] = s
+    let n = sb.len()
+    if n == 0 { return }
+    let first = std.bytes.find_stop_nibble(sb, 0, n, HTML_STOP_LOW, HTML_STOP_HIGH)
+    if first == n {
+        b.push_bytes(sb)
+        return
+    }
+    b.reserve(n)
+    let at: u64 = 0
+    let i = first
+    loop {
+        if at < i { b.push_bytes(sb[at..i]) }
+        if i >= n { break }
+        if html_special_entity(sb[i]) is .Some(ent) {
+            b.push_str(ent)
+        }
+        at = i + 1
+        if at >= n { break }
+        i = std.bytes.find_stop_nibble(sb, at, n, HTML_STOP_LOW, HTML_STOP_HIGH)
     }
 }
 
 priv fn push_escaped_attr_range(mut b: std.bytes.Bytes, s: str, from: u64, to: u64) {
-    let start: u64 = from
-    for i in from..to {
-        let ch = s.byte(i)
-        let esc = match ch {
-            '&' => "&amp;"
-            '<' => "&lt;"
-            '>' => "&gt;"
-            '"' => "&quot;"
-            '\'' => "&#39;"
-            '`' => "&#96;"
-            '\n' => "&#10;"
-            '\r' => "&#13;"
-            '\t' => "&#9;"
-            _ => ""
-        }
-        if !esc.is_empty() {
-            if i > start {
-                b.push_str_range(s, start, i - start)
-            }
-            b.push_str(esc)
-            start = i + 1
-        }
+    let sb: [u8] = s
+    let n = sb.len()
+    let end = if to > n { n } else { to }
+    if from >= end { return }
+    let first = std.bytes.find_stop_nibble(sb, from, end, ATTR_STOP_LOW, ATTR_STOP_HIGH)
+    if first == end {
+        b.push_bytes(sb[from..end])
+        return
     }
-    if start < to {
-        b.push_str_range(s, start, to - start)
+    b.reserve(end - from)
+    let at = from
+    let i = first
+    loop {
+        if at < i { b.push_bytes(sb[at..i]) }
+        if i >= end { break }
+        if attr_special_entity(sb[i]) is .Some(ent) {
+            b.push_str(ent)
+        }
+        at = i + 1
+        if at >= end { break }
+        i = std.bytes.find_stop_nibble(sb, at, end, ATTR_STOP_LOW, ATTR_STOP_HIGH)
+    }
+}
+
+priv fn push_escaped_json_script(mut b: std.bytes.Bytes, json: str) {
+    let sb: [u8] = json
+    let n = sb.len()
+    if n == 0 { return }
+    let first = std.bytes.find_stop_nibble(sb, 0, n, JSON_SCRIPT_STOP_LOW, JSON_SCRIPT_STOP_HIGH)
+    if first == n {
+        b.push_bytes(sb)
+        return
+    }
+    b.reserve(n)
+    let at: u64 = 0
+    let i = first
+    loop {
+        if i >= n {
+            if at < n { b.push_bytes(sb[at..n]) }
+            break
+        }
+        let ch = sb[i]
+        if ch == '<' {
+            if at < i { b.push_bytes(sb[at..i]) }
+            b.push_str("\\u003c")
+            at = i + 1
+            if at >= n { break }
+            i = std.bytes.find_stop_nibble(sb, at, n, JSON_SCRIPT_STOP_LOW, JSON_SCRIPT_STOP_HIGH)
+        } else if ch == '>' {
+            if at < i { b.push_bytes(sb[at..i]) }
+            b.push_str("\\u003e")
+            at = i + 1
+            if at >= n { break }
+            i = std.bytes.find_stop_nibble(sb, at, n, JSON_SCRIPT_STOP_LOW, JSON_SCRIPT_STOP_HIGH)
+        } else if ch == '&' {
+            if at < i { b.push_bytes(sb[at..i]) }
+            b.push_str("\\u0026")
+            at = i + 1
+            if at >= n { break }
+            i = std.bytes.find_stop_nibble(sb, at, n, JSON_SCRIPT_STOP_LOW, JSON_SCRIPT_STOP_HIGH)
+        } else if ch == 0xE2 && i + 2 < n && sb[i + 1] == 0x80 && (sb[i + 2] == 0xA8 || sb[i + 2] == 0xA9) {
+            if at < i { b.push_bytes(sb[at..i]) }
+            if sb[i + 2] == 0xA8 {
+                b.push_str("\\u2028")
+            } else {
+                b.push_str("\\u2029")
+            }
+            at = i + 3
+            if at >= n { break }
+            i = std.bytes.find_stop_nibble(sb, at, n, JSON_SCRIPT_STOP_LOW, JSON_SCRIPT_STOP_HIGH)
+        } else {
+            let next = i + 1
+            if next >= n {
+                if at < n { b.push_bytes(sb[at..n]) }
+                break
+            }
+            i = std.bytes.find_stop_nibble(sb, next, n, JSON_SCRIPT_STOP_LOW, JSON_SCRIPT_STOP_HIGH)
+        }
     }
 }
 
@@ -96,6 +265,13 @@ priv fn push_escaped_url(mut b: std.bytes.Bytes, s: str) {
         return
     }
 
+    // Reject HTML numeric character reference prefixes (`&#...`) used in OWASP XSS
+    // filter-evasion payloads such as `&#106;avascript:alert(1)` where `#` precedes `:`.
+    if end - start >= 2 && s.byte(start) == '&' && s.byte(start + 1) == '#' {
+        b.push_str("about:invalid")
+        return
+    }
+
     // Look for a scheme delimiter ':' appearing before '/', '?', or '#'.
     let colon: Option<u64> = .None
     for i in start..end {
@@ -124,10 +300,25 @@ priv fn push_escaped_url(mut b: std.bytes.Bytes, s: str) {
 }
 
 priv fn push_escaped_js(mut b: std.bytes.Bytes, s: str) {
-    let n = s.len()
+    let sb: [u8] = s
+    let n = sb.len()
     let start: u64 = 0
-    for i in 0..n {
-        let ch = s.byte(i)
+    let i: u64 = 0
+    while i < n {
+        let ch = sb[i]
+        if ch == 0xE2 && i + 2 < n && sb[i + 1] == 0x80 && (sb[i + 2] == 0xA8 || sb[i + 2] == 0xA9) {
+            if i > start {
+                b.push_bytes(sb[start..i])
+            }
+            if sb[i + 2] == 0xA8 {
+                b.push_str("\\u2028")
+            } else {
+                b.push_str("\\u2029")
+            }
+            i += 3
+            start = i
+            continue
+        }
         let esc = match ch {
             '\\' => "\\\\"
             '"' => "\\\""
@@ -138,26 +329,29 @@ priv fn push_escaped_js(mut b: std.bytes.Bytes, s: str) {
             '\n' => "\\n"
             '\r' => "\\r"
             '\t' => "\\t"
+            '\0' => "\\u0000"
             _ => ""
         }
         if !esc.is_empty() {
             if i > start {
-                b.push_str_range(s, start, i - start)
+                b.push_bytes(sb[start..i])
             }
             b.push_str(esc)
             start = i + 1
         }
+        i += 1
     }
     if start < n {
-        b.push_str_range(s, start, n - start)
+        b.push_bytes(sb[start..n])
     }
 }
 
 priv fn push_escaped_css(mut b: std.bytes.Bytes, s: str) {
-    let n = s.len()
+    let sb: [u8] = s
+    let n = sb.len()
     let start: u64 = 0
     for i in 0..n {
-        let ch = s.byte(i)
+        let ch = sb[i]
         let esc = match ch {
             '<' => "\\3c "
             '>' => "\\3e "
@@ -171,27 +365,28 @@ priv fn push_escaped_css(mut b: std.bytes.Bytes, s: str) {
             '}' => "\\7d "
             '\n' => "\\a "
             '\r' => "\\d "
+            '\0' => "\\fffd "
             _ => ""
         }
         if !esc.is_empty() {
             if i > start {
-                b.push_str_range(s, start, i - start)
+                b.push_bytes(sb[start..i])
             }
             b.push_str(esc)
             start = i + 1
         }
     }
     if start < n {
-        b.push_str_range(s, start, n - start)
+        b.push_bytes(sb[start..n])
     }
 }
 
-/// Writes HTML-text-escaped `s` directly into `w` with bulk copying for safe runs.
+/// Writes HTML-text-escaped `s` directly into `w` using SIMD nibble-mask scanning.
 pub fn write_escaped_html(mut w: Writer, s: str) fails { std.sys.IoError } {
     push_escaped_html(mut w.buf, s)
 }
 
-/// Writes HTML-attribute-escaped `s` directly into `w` with bulk copying for safe runs.
+/// Writes HTML-attribute-escaped `s` directly into `w` using SIMD nibble-mask scanning.
 pub fn write_escaped_attr(mut w: Writer, s: str) fails { std.sys.IoError } {
     push_escaped_attr_range(mut w.buf, s, 0, s.len())
 }
@@ -207,20 +402,36 @@ pub fn write_escaped_js(mut w: Writer, s: str) fails { std.sys.IoError } {
     push_escaped_js(mut w.buf, s)
 }
 
+/// Safely embeds JSON inside `<script>` tags by escaping `<`, `>`, `&`, U+2028, and U+2029
+/// so `</script>` breakout and JS line-separator injection are impossible.
+pub fn write_escaped_json_script(mut w: Writer, json: str) fails { std.sys.IoError } {
+    push_escaped_json_script(mut w.buf, json)
+}
+
 /// Escapes `s` for safe embedding in CSS contexts.
 pub fn write_escaped_css(mut w: Writer, s: str) fails { std.sys.IoError } {
     push_escaped_css(mut w.buf, s)
 }
 
 pub fn escape_html(s: str) -> str {
-    let b = std.bytes.Bytes.with_capacity(s.len())
+    let sb: [u8] = s
+    let n = sb.len()
+    if n == 0 { return "" }
+    let first = std.bytes.find_stop_nibble(sb, 0, n, HTML_STOP_LOW, HTML_STOP_HIGH)
+    if first == n { return s.clone() }
+    let b = std.bytes.Bytes.with_capacity(n + 8)
     push_escaped_html(mut b, s)
     std.bytes.Bytes.into_str(move b) ?? ""
 }
 
 pub fn escape_attr(s: str) -> str {
-    let b = std.bytes.Bytes.with_capacity(s.len())
-    push_escaped_attr_range(mut b, s, 0, s.len())
+    let sb: [u8] = s
+    let n = sb.len()
+    if n == 0 { return "" }
+    let first = std.bytes.find_stop_nibble(sb, 0, n, ATTR_STOP_LOW, ATTR_STOP_HIGH)
+    if first == n { return s.clone() }
+    let b = std.bytes.Bytes.with_capacity(n + 8)
+    push_escaped_attr_range(mut b, s, 0, n)
     std.bytes.Bytes.into_str(move b) ?? ""
 }
 
@@ -233,6 +444,17 @@ pub fn escape_url(s: str) -> str {
 pub fn escape_js(s: str) -> str {
     let b = std.bytes.Bytes.with_capacity(s.len())
     push_escaped_js(mut b, s)
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+pub fn escape_json_script(json: str) -> str {
+    let sb: [u8] = json
+    let n = sb.len()
+    if n == 0 { return "" }
+    let first = std.bytes.find_stop_nibble(sb, 0, n, JSON_SCRIPT_STOP_LOW, JSON_SCRIPT_STOP_HIGH)
+    if first == n { return json.clone() }
+    let b = std.bytes.Bytes.with_capacity(n + 8)
+    push_escaped_json_script(mut b, json)
     std.bytes.Bytes.into_str(move b) ?? ""
 }
 

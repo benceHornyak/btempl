@@ -13,9 +13,26 @@ pub struct Mapping {
     pub length: u64,
 }
 
+priv const MAX_INDEXED_LINE: u64 = 4096
+priv const MAX_U32_INDEX: u64 = 4294967295
+
 /// Bidirectional source map from a `.btempl` source file to a generated `*_templ.blood` file.
+/// Tracks sortedness of `mappings` in O(1) on append and maintains compact per-line range
+/// indices with O(log N) binary search for `src_to_gen` and `gen_to_src`, falling back to
+/// linear scan for out-of-order insertions.
 @derive(std.Eq, std.Show, std.Json)
 pub struct SourceMap {
+    pub source_path: str,
+    pub target_path: str,
+    pub mappings: Vec<Mapping>,
+    pub src_sorted: bool = true,
+    pub gen_sorted: bool = true,
+    src_line_end: Vec<u32> = [],
+    gen_line_end: Vec<u32> = [],
+}
+
+@derive(std.Json)
+priv struct SourceMapJson {
     pub source_path: str,
     pub target_path: str,
     pub mappings: Vec<Mapping>,
@@ -27,7 +44,24 @@ pub fn SourceMap.new(source_path: str, target_path: str) -> SourceMap {
         source_path: source_path.clone(),
         target_path: target_path.clone(),
         mappings: [],
+        src_sorted: true,
+        gen_sorted: true,
+        src_line_end: [],
+        gen_line_end: [],
     }
+}
+
+priv fn record_line_end(mut line_end: Vec<u32>, line: u64, prev_n: u64, next_n: u64) {
+    let need = line + 1
+    let cur_len = line_end.len()
+    if cur_len < need {
+        let cur_u32 = prev_n.to_u32()
+        line_end.reserve(need - cur_len)
+        for _ in cur_len..need {
+            line_end.push(cur_u32)
+        }
+    }
+    line_end[line] = next_n.to_u32()
 }
 
 /// Appends a bidirectional mapping span to `sm`.
@@ -39,6 +73,18 @@ pub fn SourceMap.add(
     gen_col: u64,
     length: u64,
 ) {
+    let n = sm.mappings.len()
+    if n > 0 {
+        let prev = sm.mappings[n - 1]
+        if sm.src_sorted && (src_line < prev.src_line || (src_line == prev.src_line && src_col < prev.src_col)) {
+            sm.src_sorted = false
+            sm.src_line_end.clear()
+        }
+        if sm.gen_sorted && (gen_line < prev.gen_line || (gen_line == prev.gen_line && gen_col < prev.gen_col)) {
+            sm.gen_sorted = false
+            sm.gen_line_end.clear()
+        }
+    }
     sm.mappings.push(Mapping {
         src_line,
         src_col,
@@ -46,6 +92,51 @@ pub fn SourceMap.add(
         gen_col,
         length,
     })
+    let next_n = n + 1
+    if sm.src_sorted && src_line < MAX_INDEXED_LINE && next_n <= MAX_U32_INDEX {
+        record_line_end(mut sm.src_line_end, src_line, n, next_n)
+    }
+    if sm.gen_sorted && gen_line < MAX_INDEXED_LINE && next_n <= MAX_U32_INDEX {
+        record_line_end(mut sm.gen_line_end, gen_line, n, next_n)
+    }
+}
+
+priv fn recompute_index(mut sm: SourceMap) {
+    let ss = true
+    let gs = true
+    let n = sm.mappings.len()
+    let i: u64 = 1
+    while i < n {
+        let prev = sm.mappings[i - 1]
+        let cur = sm.mappings[i]
+        if ss && (cur.src_line < prev.src_line || (cur.src_line == prev.src_line && cur.src_col < prev.src_col)) {
+            ss = false
+        }
+        if gs && (cur.gen_line < prev.gen_line || (cur.gen_line == prev.gen_line && cur.gen_col < prev.gen_col)) {
+            gs = false
+        }
+        if !ss && !gs {
+            break
+        }
+        i += 1
+    }
+    sm.src_sorted = ss
+    sm.gen_sorted = gs
+    sm.src_line_end.clear()
+    sm.gen_line_end.clear()
+    if !ss && !gs {
+        return
+    }
+    for idx in 0..n {
+        let m = sm.mappings[idx]
+        let next_idx = idx + 1
+        if ss && m.src_line < MAX_INDEXED_LINE && next_idx <= MAX_U32_INDEX {
+            record_line_end(mut sm.src_line_end, m.src_line, idx, next_idx)
+        }
+        if gs && m.gen_line < MAX_INDEXED_LINE && next_idx <= MAX_U32_INDEX {
+            record_line_end(mut sm.gen_line_end, m.gen_line, idx, next_idx)
+        }
+    }
 }
 
 /// Translates a 1-indexed `(line, col)` in the `.btempl` source file to the corresponding
@@ -56,6 +147,129 @@ pub fn SourceMap.add(
 /// mapping on the same `src_line` (preserving delta). Returns `.None` if no mapping precedes
 /// or contains `(line, col)` on that line.
 pub fn SourceMap.src_to_gen(sm: SourceMap, line: u64, col: u64) -> Option<btempl_cli.ast.Position> {
+    let n = sm.mappings.len()
+    if n == 0 {
+        return .None
+    }
+
+    if sm.src_sorted {
+        if line < sm.src_line_end.len() {
+            let end = sm.src_line_end[line].to_u64()
+            let start = if line == 0 { 0 } else { sm.src_line_end[line - 1].to_u64() }
+            if start == end {
+                return .None
+            }
+            if end - start == 1 {
+                let cand = sm.mappings[start]
+                if col < cand.src_col {
+                    return .None
+                }
+                return .Some(btempl_cli.ast.Position {
+                    offset: 0,
+                    line: cand.gen_line,
+                    col: cand.gen_col + (col - cand.src_col),
+                })
+            }
+            let lo = start
+            let hi = end
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if sm.mappings[mid].src_col <= col {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            if lo == start {
+                return .None
+            }
+            let idx = lo - 1
+            let cand = sm.mappings[idx]
+            if col - cand.src_col <= cand.length {
+                return .Some(btempl_cli.ast.Position {
+                    offset: 0,
+                    line: cand.gen_line,
+                    col: cand.gen_col + (col - cand.src_col),
+                })
+            }
+            let j = idx
+            while j > start {
+                j -= 1
+                let m = sm.mappings[j]
+                if col - m.src_col <= m.length {
+                    return .Some(btempl_cli.ast.Position {
+                        offset: 0,
+                        line: m.gen_line,
+                        col: m.gen_col + (col - m.src_col),
+                    })
+                }
+            }
+            return .Some(btempl_cli.ast.Position {
+                offset: 0,
+                line: cand.gen_line,
+                col: cand.gen_col + (col - cand.src_col),
+            })
+        }
+        if sm.mappings[n - 1].src_line < line {
+            return .None
+        }
+        return src_to_gen_bsearch(sm, line, col)
+    }
+
+    src_to_gen_linear(sm, line, col)
+}
+
+priv fn src_to_gen_bsearch(sm: SourceMap, line: u64, col: u64) -> Option<btempl_cli.ast.Position> {
+    let n = sm.mappings.len()
+    let lo: u64 = 0
+    let hi: u64 = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let ml = sm.mappings[mid].src_line
+        if ml < line || (ml == line && sm.mappings[mid].src_col <= col) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo == 0 {
+        return .None
+    }
+    let idx = lo - 1
+    let cand = sm.mappings[idx]
+    if cand.src_line != line {
+        return .None
+    }
+    if col - cand.src_col <= cand.length {
+        return .Some(btempl_cli.ast.Position {
+            offset: 0,
+            line: cand.gen_line,
+            col: cand.gen_col + (col - cand.src_col),
+        })
+    }
+    let j = idx
+    while j > 0 {
+        j -= 1
+        let m = sm.mappings[j]
+        if m.src_line != line {
+            break
+        }
+        if col - m.src_col <= m.length {
+            return .Some(btempl_cli.ast.Position {
+                offset: 0,
+                line: m.gen_line,
+                col: m.gen_col + (col - m.src_col),
+            })
+        }
+    }
+    .Some(btempl_cli.ast.Position {
+        offset: 0,
+        line: cand.gen_line,
+        col: cand.gen_col + (col - cand.src_col),
+    })
+}
+
+priv fn src_to_gen_linear(sm: SourceMap, line: u64, col: u64) -> Option<btempl_cli.ast.Position> {
     let best_exact: Option<Mapping> = .None
     let best_preceding: Option<Mapping> = .None
 
@@ -106,6 +320,129 @@ pub fn SourceMap.src_to_gen(sm: SourceMap, line: u64, col: u64) -> Option<btempl
 /// mapping on the same `gen_line` (preserving delta). Returns `.None` if no mapping precedes
 /// or contains `(line, col)` on that line.
 pub fn SourceMap.gen_to_src(sm: SourceMap, line: u64, col: u64) -> Option<btempl_cli.ast.Position> {
+    let n = sm.mappings.len()
+    if n == 0 {
+        return .None
+    }
+
+    if sm.gen_sorted {
+        if line < sm.gen_line_end.len() {
+            let end = sm.gen_line_end[line].to_u64()
+            let start = if line == 0 { 0 } else { sm.gen_line_end[line - 1].to_u64() }
+            if start == end {
+                return .None
+            }
+            if end - start == 1 {
+                let cand = sm.mappings[start]
+                if col < cand.gen_col {
+                    return .None
+                }
+                return .Some(btempl_cli.ast.Position {
+                    offset: 0,
+                    line: cand.src_line,
+                    col: cand.src_col + (col - cand.gen_col),
+                })
+            }
+            let lo = start
+            let hi = end
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if sm.mappings[mid].gen_col <= col {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            if lo == start {
+                return .None
+            }
+            let idx = lo - 1
+            let cand = sm.mappings[idx]
+            if col - cand.gen_col <= cand.length {
+                return .Some(btempl_cli.ast.Position {
+                    offset: 0,
+                    line: cand.src_line,
+                    col: cand.src_col + (col - cand.gen_col),
+                })
+            }
+            let j = idx
+            while j > start {
+                j -= 1
+                let m = sm.mappings[j]
+                if col - m.gen_col <= m.length {
+                    return .Some(btempl_cli.ast.Position {
+                        offset: 0,
+                        line: m.src_line,
+                        col: m.src_col + (col - m.gen_col),
+                    })
+                }
+            }
+            return .Some(btempl_cli.ast.Position {
+                offset: 0,
+                line: cand.src_line,
+                col: cand.src_col + (col - cand.gen_col),
+            })
+        }
+        if sm.mappings[n - 1].gen_line < line {
+            return .None
+        }
+        return gen_to_src_bsearch(sm, line, col)
+    }
+
+    gen_to_src_linear(sm, line, col)
+}
+
+priv fn gen_to_src_bsearch(sm: SourceMap, line: u64, col: u64) -> Option<btempl_cli.ast.Position> {
+    let n = sm.mappings.len()
+    let lo: u64 = 0
+    let hi: u64 = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let ml = sm.mappings[mid].gen_line
+        if ml < line || (ml == line && sm.mappings[mid].gen_col <= col) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo == 0 {
+        return .None
+    }
+    let idx = lo - 1
+    let cand = sm.mappings[idx]
+    if cand.gen_line != line {
+        return .None
+    }
+    if col - cand.gen_col <= cand.length {
+        return .Some(btempl_cli.ast.Position {
+            offset: 0,
+            line: cand.src_line,
+            col: cand.src_col + (col - cand.gen_col),
+        })
+    }
+    let j = idx
+    while j > 0 {
+        j -= 1
+        let m = sm.mappings[j]
+        if m.gen_line != line {
+            break
+        }
+        if col - m.gen_col <= m.length {
+            return .Some(btempl_cli.ast.Position {
+                offset: 0,
+                line: m.src_line,
+                col: m.src_col + (col - m.gen_col),
+            })
+        }
+    }
+    .Some(btempl_cli.ast.Position {
+        offset: 0,
+        line: cand.src_line,
+        col: cand.src_col + (col - cand.gen_col),
+    })
+}
+
+priv fn gen_to_src_linear(sm: SourceMap, line: u64, col: u64) -> Option<btempl_cli.ast.Position> {
     let best_exact: Option<Mapping> = .None
     let best_preceding: Option<Mapping> = .None
 
@@ -150,10 +487,16 @@ pub fn SourceMap.gen_to_src(sm: SourceMap, line: u64, col: u64) -> Option<btempl
 
 /// Serializes `sm` to a JSON string.
 pub fn SourceMap.to_json(sm: SourceMap) -> str {
-    std.json.encode(sm)
+    std.json.encode(SourceMapJson {
+        source_path: sm.source_path.clone(),
+        target_path: sm.target_path.clone(),
+        mappings: sm.mappings.clone(),
+    })
 }
 
 /// Deserializes a `SourceMap` from a JSON string.
 pub fn SourceMap.from_json(raw: str) -> SourceMap fails { std.json.Bad } {
-    std.json.decode<SourceMap>(raw)?
+    let sm = std.json.decode<SourceMap>(raw)?
+    recompute_index(mut sm)
+    sm
 }
