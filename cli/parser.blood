@@ -1,0 +1,1788 @@
+/// Recursive-descent parser for `.btempl` template files.
+namespace btempl_cli.parser
+
+/// Parse error with file path, diagnostic message, and exact source span.
+@derive(std.Eq, std.Show)
+pub struct ParseError {
+    pub path: str,
+    pub message: str,
+    pub span: btempl_cli.ast.Span,
+}
+
+/// Parses a complete `.btempl` source file into a `btempl_cli.ast.File`.
+pub fn parse(path: str, src: str) -> btempl_cli.ast.File fails { ParseError } {
+    let l = btempl_cli.lexer.Lexer.new(src)
+    let file_start = l.pos()
+    let items: Vec<btempl_cli.ast.TopItem> = []
+
+    let blood_start_off = l.offset
+    let blood_start_pos = l.pos()
+    let brace_depth: u64 = 0
+
+    while !l.eof() {
+        if brace_depth == 0 && peek_templ_decl(l) {
+            if l.offset > blood_start_off {
+                let code = l.src[blood_start_off..l.offset].clone()
+                if code.trim().len() > 0 {
+                    items.push(.Blood {
+                        code,
+                        span: btempl_cli.ast.Span.new(blood_start_pos, l.pos()),
+                    })
+                }
+            }
+            let decl = parse_templ_decl(path, mut l)?
+            items.push(.Templ { decl })
+            blood_start_off = l.offset
+            blood_start_pos = l.pos()
+            continue
+        }
+
+        if lex_skip_blood_string_or_comment(path, mut l)? {
+            continue
+        }
+
+        let ch = l.peek()
+        if ch == '{' {
+            brace_depth += 1
+            l.advance()
+        } else if ch == '}' {
+            if brace_depth > 0 {
+                brace_depth -= 1
+            }
+            l.advance()
+        } else if btempl_cli.lexer.is_ident_start(ch) {
+            l.scan_ident()
+        } else {
+            l.advance()
+        }
+    }
+
+    if l.offset > blood_start_off {
+        let tail = l.src[blood_start_off..l.offset].clone()
+        if tail.trim().len() > 0 {
+            items.push(.Blood {
+                code: tail,
+                span: btempl_cli.ast.Span.new(blood_start_pos, l.pos()),
+            })
+        }
+    }
+
+    btempl_cli.ast.File {
+        path: path.clone(),
+        items,
+        span: btempl_cli.ast.Span.new(file_start, l.pos()),
+    }
+}
+
+priv fn peek_templ_decl(l: btempl_cli.lexer.Lexer) -> bool {
+    let tmp = btempl_cli.lexer.Lexer {
+        src: l.src.clone(),
+        offset: l.offset,
+        line: l.line,
+        col: l.col,
+    }
+    if tmp.starts_with("pub") && btempl_cli.lexer.is_ws(tmp.peek_at(3)) {
+        tmp.advance_n(3)
+        tmp.skip_ws()
+    }
+    if !tmp.starts_with("templ") || !btempl_cli.lexer.is_ws(tmp.peek_at(5)) {
+        return false
+    }
+    tmp.advance_n(5)
+    tmp.skip_ws()
+    !tmp.eof() && btempl_cli.lexer.is_ident_start(tmp.peek())
+}
+
+priv fn parse_templ_decl(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.TemplDecl fails { ParseError } {
+    let decl_start = l.pos()
+    let is_pub = false
+    if l.starts_with("pub") && btempl_cli.lexer.is_ws(l.peek_at(3)) {
+        is_pub = true
+        l.advance_n(3)
+        l.skip_ws()
+    }
+    if !l.starts_with("templ") || !btempl_cli.lexer.is_ws(l.peek_at(5)) {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected 'templ' keyword",
+            span: btempl_cli.ast.Span.new(decl_start, l.pos()),
+        }
+    }
+    l.advance_n(5)
+    l.skip_ws()
+
+    let name_start = l.pos()
+    let name = l.scan_ident()
+    if name.is_empty() {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected template name after 'templ'",
+            span: btempl_cli.ast.Span.new(name_start, l.pos()),
+        }
+    }
+    let name_span = btempl_cli.ast.Span.new(name_start, l.pos())
+    l.skip_ws()
+
+    if l.peek() != '(' {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected '(' after template name '${name}'",
+            span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+        }
+    }
+    l.advance()
+    let params = parse_params(path, mut l)?
+
+    let needs_clauses: Vec<str> = []
+    let fails_clauses: Vec<str> = []
+
+    loop {
+        l.skip_ws()
+        if l.starts_with("needs") && !btempl_cli.lexer.is_ident_continue(l.peek_at(5)) {
+            l.advance_n(5)
+            l.skip_ws()
+            if l.peek() != '{' {
+                fail ParseError {
+                    path: path.clone(),
+                    message: "expected '{' after 'needs'",
+                    span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+                }
+            }
+            l.advance()
+            let inner = lex_balanced(path, mut l, '{', '}')?
+            let parts = split_clause_list(inner)
+            for p in parts {
+                needs_clauses.push(p.clone())
+            }
+        } else if l.starts_with("fails") && !btempl_cli.lexer.is_ident_continue(l.peek_at(5)) {
+            l.advance_n(5)
+            l.skip_ws()
+            if l.peek() != '{' {
+                fail ParseError {
+                    path: path.clone(),
+                    message: "expected '{' after 'fails'",
+                    span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+                }
+            }
+            l.advance()
+            let inner = lex_balanced(path, mut l, '{', '}')?
+            let parts = split_clause_list(inner)
+            for p in parts {
+                fails_clauses.push(p.clone())
+            }
+        } else {
+            break
+        }
+    }
+
+    l.skip_ws()
+    if l.peek() != '{' {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected '{' to start body of template '${name}'",
+            span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+        }
+    }
+    l.advance()
+
+    let body = parse_body(path, mut l, "")?
+    if l.peek() != '}' {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected '}' to close template '${name}'",
+            span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+        }
+    }
+    l.advance()
+
+    btempl_cli.ast.TemplDecl {
+        is_pub,
+        name,
+        name_span,
+        params,
+        needs_clauses,
+        fails_clauses,
+        body,
+        span: btempl_cli.ast.Span.new(decl_start, l.pos()),
+    }
+}
+
+priv fn parse_params(path: str, mut l: btempl_cli.lexer.Lexer) -> Vec<btempl_cli.ast.Param> fails { ParseError } {
+    let params: Vec<btempl_cli.ast.Param> = []
+    loop {
+        l.skip_ws()
+        while l.skip_blood_line_comment() {
+            l.skip_ws()
+        }
+        if l.eof() {
+            fail ParseError {
+                path: path.clone(),
+                message: "unclosed parameter list: expected ')'",
+                span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+            }
+        }
+        if l.peek() == ')' {
+            l.advance()
+            break
+        }
+
+        let p_start = l.pos()
+        let mode = ""
+        if l.starts_with("mut") && btempl_cli.lexer.is_ws(l.peek_at(3)) {
+            mode = "mut"
+            l.advance_n(3)
+            l.skip_ws()
+        } else if l.starts_with("move") && btempl_cli.lexer.is_ws(l.peek_at(4)) {
+            mode = "move"
+            l.advance_n(4)
+            l.skip_ws()
+        }
+
+        let pname = l.scan_ident()
+        if pname.is_empty() {
+            fail ParseError {
+                path: path.clone(),
+                message: "expected parameter name",
+                span: btempl_cli.ast.Span.new(p_start, l.pos()),
+            }
+        }
+        l.skip_ws()
+        if l.peek() != ':' {
+            fail ParseError {
+                path: path.clone(),
+                message: "expected ':' after parameter name '${pname}'",
+                span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+            }
+        }
+        l.advance()
+        l.skip_ws()
+
+        let ty_start_off = l.offset
+        let angle_depth: u64 = 0
+        let paren_depth: u64 = 0
+        let bracket_depth: u64 = 0
+        let brace_depth: u64 = 0
+        while !l.eof() {
+            if lex_skip_blood_string_or_comment(path, mut l)? {
+                continue
+            }
+            let ch = l.peek()
+            if angle_depth == 0 && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && (ch == ',' || ch == ')') {
+                break
+            }
+            if ch == '<' {
+                angle_depth += 1
+            } else if ch == '>' {
+                if angle_depth > 0 {
+                    angle_depth -= 1
+                }
+            } else if ch == '(' {
+                paren_depth += 1
+            } else if ch == ')' {
+                if paren_depth > 0 {
+                    paren_depth -= 1
+                }
+            } else if ch == '[' {
+                bracket_depth += 1
+            } else if ch == ']' {
+                if bracket_depth > 0 {
+                    bracket_depth -= 1
+                }
+            } else if ch == '{' {
+                brace_depth += 1
+            } else if ch == '}' {
+                if brace_depth > 0 {
+                    brace_depth -= 1
+                }
+            }
+            l.advance()
+        }
+        let ty = l.src[ty_start_off..l.offset].trim().clone()
+        if ty.is_empty() {
+            fail ParseError {
+                path: path.clone(),
+                message: "expected type for parameter '${pname}'",
+                span: btempl_cli.ast.Span.new(p_start, l.pos()),
+            }
+        }
+        params.push(btempl_cli.ast.Param {
+            mode,
+            name: pname,
+            ty,
+            span: btempl_cli.ast.Span.new(p_start, l.pos()),
+        })
+
+        l.skip_ws()
+        if l.peek() == ',' {
+            l.advance()
+            continue
+        } else if l.peek() == ')' {
+            l.advance()
+            break
+        } else {
+            fail ParseError {
+                path: path.clone(),
+                message: "expected ',' or ')' in parameter list",
+                span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+            }
+        }
+    }
+    params
+}
+
+priv fn split_clause_list(inner: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = inner.split(",")
+    for p in parts {
+        let trimmed = p.trim()
+        if trimmed.len() > 0 {
+            out.push(trimmed)
+        }
+    }
+    out
+}
+
+priv fn parse_body(path: str, mut l: btempl_cli.lexer.Lexer, stop_tag: str) -> Vec<btempl_cli.ast.BodyNode> fails { ParseError } {
+    let nodes: Vec<btempl_cli.ast.BodyNode> = []
+    let at_stmt_start = true
+
+    loop {
+        if l.eof() {
+            if stop_tag.is_empty() {
+                fail ParseError {
+                    path: path.clone(),
+                    message: "unclosed block: expected '}'",
+                    span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+                }
+            } else {
+                fail ParseError {
+                    path: path.clone(),
+                    message: "unclosed element '<${stop_tag}>'",
+                    span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+                }
+            }
+        }
+
+        if btempl_cli.lexer.is_ws(l.peek()) {
+            let ws_start_off = l.offset
+            let ws_start_pos = l.pos()
+            let has_newline = false
+            while !l.eof() && btempl_cli.lexer.is_ws(l.peek()) {
+                if l.peek() == '\n' {
+                    has_newline = true
+                }
+                l.advance()
+            }
+            if has_newline {
+                at_stmt_start = true
+                continue
+            }
+            // Horizontal whitespace only: skip at start/end of `{ ... }` block or before `}` / `</`.
+            let at_block_edge = stop_tag.is_empty() && (nodes.is_empty() || l.peek() == '}')
+            if !at_block_edge && !l.eof() {
+                nodes.push(.Text {
+                    value: l.src[ws_start_off..l.offset].clone(),
+                    span: btempl_cli.ast.Span.new(ws_start_pos, l.pos()),
+                })
+            }
+            continue
+        }
+
+        let ch = l.peek()
+
+        if ch == '}' {
+            if stop_tag.is_empty() {
+                return nodes
+            }
+            fail ParseError {
+                path: path.clone(),
+                message: "unclosed element '<${stop_tag}>' before '}'",
+                span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+            }
+        }
+
+        if l.starts_with("</") {
+            if !stop_tag.is_empty() {
+                return nodes
+            }
+            fail ParseError {
+                path: path.clone(),
+                message: "unexpected closing tag with no matching opening tag",
+                span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+            }
+        }
+
+        if at_stmt_start && l.starts_with("//") {
+            l.skip_blood_line_comment()
+            l.skip_horiz_ws()
+            at_stmt_start = true
+            continue
+        }
+
+        if l.starts_with("<!--") {
+            nodes.push(parse_html_comment(path, mut l)?)
+            continue
+        }
+
+        if l.starts_with_ci("<!doctype") {
+            nodes.push(parse_doctype(path, mut l)?)
+            continue
+        }
+
+        if ch == '<' {
+            nodes.push(parse_element(path, mut l)?)
+            at_stmt_start = false
+            continue
+        }
+
+        if ch == '{' {
+            nodes.push(parse_braced_node(path, mut l)?)
+            at_stmt_start = false
+            continue
+        }
+
+        if ch == '@' && looks_like_at_directive(l) {
+            nodes.push(parse_at_node(path, mut l)?)
+            at_stmt_start = false
+            continue
+        }
+
+        if at_stmt_start && looks_like_if_stmt(l) {
+            nodes.push(parse_if_stmt(path, mut l)?)
+            at_stmt_start = true
+            continue
+        }
+
+        if at_stmt_start && looks_like_for_stmt(l) {
+            nodes.push(parse_for_stmt(path, mut l)?)
+            at_stmt_start = true
+            continue
+        }
+
+        if at_stmt_start && looks_like_match_stmt(l) {
+            nodes.push(parse_match_stmt(path, mut l)?)
+            at_stmt_start = true
+            continue
+        }
+
+        if at_stmt_start && looks_like_let_stmt(l) {
+            nodes.push(parse_let_stmt(path, mut l)?)
+            at_stmt_start = true
+            continue
+        }
+
+        nodes.push(parse_text(mut l))
+        at_stmt_start = false
+    }
+}
+
+priv fn parse_doctype(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
+    let start_pos = l.pos()
+    let start_off = l.offset
+    while !l.eof() {
+        if l.peek() == '>' {
+            l.advance()
+            return .Doctype {
+                value: l.src[start_off..l.offset].clone(),
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            }
+        }
+        l.advance()
+    }
+    fail ParseError {
+        path: path.clone(),
+        message: "unterminated DOCTYPE declaration",
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn parse_html_comment(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
+    let start_pos = l.pos()
+    l.advance_n(4)
+    let inner_start = l.offset
+    while !l.eof() {
+        if l.starts_with("-->") {
+            let text = l.src[inner_start..l.offset].clone()
+            l.advance_n(3)
+            return .Comment {
+                text,
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            }
+        }
+        l.advance()
+    }
+    fail ParseError {
+        path: path.clone(),
+        message: "unterminated HTML comment",
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn parse_element(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
+    let start_pos = l.pos()
+    l.advance() // '<'
+
+    let tag_start = l.pos()
+    let tag = l.scan_html_name()
+    if tag.is_empty() {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected HTML tag name after '<'",
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+    let tag_span = btempl_cli.ast.Span.new(tag_start, l.pos())
+
+    let attrs: Vec<btempl_cli.ast.Attribute> = []
+    let self_closing = false
+
+    loop {
+        l.skip_ws()
+        if l.eof() {
+            fail ParseError {
+                path: path.clone(),
+                message: "unclosed opening tag '<${tag}>'",
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            }
+        }
+        if l.starts_with("/>") {
+            self_closing = true
+            l.advance_n(2)
+            break
+        }
+        if l.peek() == '>' {
+            l.advance()
+            break
+        }
+        if l.peek() == '{' {
+            let a_start = l.pos()
+            l.advance()
+            let inner = lex_balanced(path, mut l, '{', '}')?
+            let trimmed = inner.trim()
+            if !trimmed.ends_with("...") {
+                fail ParseError {
+                    path: path.clone(),
+                    message: "expected spread attribute '{ expr... }' in '<${tag}>'",
+                    span: btempl_cli.ast.Span.new(a_start, l.pos()),
+                }
+            }
+            let expr = trimmed[0..(trimmed.len() - 3)].trim().clone()
+            attrs.push(btempl_cli.ast.Attribute {
+                kind: .Spread,
+                name: "",
+                value: expr,
+                parts: [],
+                span: btempl_cli.ast.Span.new(a_start, l.pos()),
+            })
+            continue
+        }
+
+        let a_start = l.pos()
+        let aname = l.scan_html_name()
+        if aname.is_empty() {
+            fail ParseError {
+                path: path.clone(),
+                message: "expected attribute name in '<${tag}>'",
+                span: btempl_cli.ast.Span.new(a_start, l.pos()),
+            }
+        }
+        l.skip_horiz_ws()
+
+        if l.starts_with("?=") {
+            l.advance_n(2)
+            l.skip_horiz_ws()
+            if l.peek() != '{' {
+                fail ParseError {
+                    path: path.clone(),
+                    message: "expected '{' after '?=' for attribute '${aname}'",
+                    span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+                }
+            }
+            l.advance()
+            let inner = lex_balanced(path, mut l, '{', '}')?
+            attrs.push(btempl_cli.ast.Attribute {
+                kind: .CondBool,
+                name: aname,
+                value: inner.trim(),
+                parts: [],
+                span: btempl_cli.ast.Span.new(a_start, l.pos()),
+            })
+        } else if l.peek() == '=' {
+            l.advance()
+            l.skip_horiz_ws()
+            if l.peek() == '{' {
+                l.advance()
+                let inner = lex_balanced(path, mut l, '{', '}')?
+                attrs.push(btempl_cli.ast.Attribute {
+                    kind: .Expr,
+                    name: aname,
+                    value: inner.trim(),
+                    parts: [],
+                    span: btempl_cli.ast.Span.new(a_start, l.pos()),
+                })
+            } else if l.peek() == '"' {
+                let attr = parse_double_quoted_attr(path, mut l, aname, a_start)?
+                attrs.push(attr)
+            } else if l.peek() == '\'' {
+                let val = lex_quoted_string(path, mut l, '\'')?
+                attrs.push(btempl_cli.ast.Attribute {
+                    kind: .Static,
+                    name: aname,
+                    value: val,
+                    parts: [],
+                    span: btempl_cli.ast.Span.new(a_start, l.pos()),
+                })
+            } else {
+                fail ParseError {
+                    path: path.clone(),
+                    message: "expected attribute value after '=' for '${aname}'",
+                    span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+                }
+            }
+        } else {
+            attrs.push(btempl_cli.ast.Attribute {
+                kind: .Bool,
+                name: aname,
+                value: "",
+                parts: [],
+                span: btempl_cli.ast.Span.new(a_start, l.pos()),
+            })
+        }
+    }
+
+    let is_void = btempl_cli.ast.is_void_element(tag)
+    if self_closing || is_void {
+        return .Element {
+            tag,
+            tag_span,
+            attrs,
+            children: [],
+            self_closing,
+            is_void,
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+
+    if btempl_cli.ast.is_raw_text_element(tag) {
+        return parse_raw_text_element_body(path, mut l, tag, tag_span, attrs, start_pos)?
+    }
+
+    let children = parse_body(path, mut l, tag)?
+    if !l.starts_with("</") {
+        fail ParseError {
+            path: path.clone(),
+            message: "unclosed element '<${tag}>'",
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+    let close_start = l.pos()
+    l.advance_n(2)
+    l.skip_ws()
+    let close_tag = l.scan_html_name()
+    l.skip_ws()
+    if l.peek() != '>' {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected '>' in closing tag '</${close_tag}>'",
+            span: btempl_cli.ast.Span.new(close_start, l.pos()),
+        }
+    }
+    l.advance()
+
+    if btempl_cli.ast.ascii_lower(close_tag) != btempl_cli.ast.ascii_lower(tag) {
+        fail ParseError {
+            path: path.clone(),
+            message: "mismatched closing tag '</${close_tag}>', expected '</${tag}>'",
+            span: btempl_cli.ast.Span.new(close_start, l.pos()),
+        }
+    }
+
+    .Element {
+        tag,
+        tag_span,
+        attrs,
+        children,
+        self_closing: false,
+        is_void: false,
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn parse_raw_text_element_body(
+    path: str,
+    mut l: btempl_cli.lexer.Lexer,
+    tag: str,
+    tag_span: btempl_cli.ast.Span,
+    attrs: Vec<btempl_cli.ast.Attribute>,
+    start_pos: btempl_cli.ast.Position,
+) -> btempl_cli.ast.BodyNode fails { ParseError } {
+    let raw_start_off = l.offset
+    let raw_start_pos = l.pos()
+    let close_marker = "</${tag}"
+
+    while !l.eof() {
+        if l.starts_with_ci(close_marker) {
+            let after = l.peek_at(close_marker.len())
+            if after == '>' || btempl_cli.lexer.is_ws(after) {
+                let raw_end_off = l.offset
+                let raw_end_pos = l.pos()
+                l.advance_n(close_marker.len())
+                l.skip_ws()
+                if l.peek() != '>' {
+                    fail ParseError {
+                        path: path.clone(),
+                        message: "expected '>' in closing tag '</${tag}>'",
+                        span: btempl_cli.ast.Span.new(raw_end_pos, l.pos()),
+                    }
+                }
+                l.advance()
+                let children: Vec<btempl_cli.ast.BodyNode> = []
+                if raw_end_off > raw_start_off {
+                    children.push(.Text {
+                        value: l.src[raw_start_off..raw_end_off].clone(),
+                        span: btempl_cli.ast.Span.new(raw_start_pos, raw_end_pos),
+                    })
+                }
+                return .Element {
+                    tag: tag.clone(),
+                    tag_span,
+                    attrs: attrs.clone(),
+                    children,
+                    self_closing: false,
+                    is_void: false,
+                    span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+                }
+            }
+        }
+        l.advance()
+    }
+
+    fail ParseError {
+        path: path.clone(),
+        message: "unclosed raw text element '<${tag}>'",
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn parse_double_quoted_attr(
+    path: str,
+    mut l: btempl_cli.lexer.Lexer,
+    name: str,
+    a_start: btempl_cli.ast.Position,
+) -> btempl_cli.ast.Attribute fails { ParseError } {
+    let str_start = l.pos()
+    l.advance() // opening '"'
+
+    let parts: Vec<btempl_cli.ast.AttrPart> = []
+    let has_expr = false
+    let lit_start_off = l.offset
+    let lit_start_pos = l.pos()
+
+    while !l.eof() {
+        let ch = l.peek()
+        if ch == '\\' {
+            l.advance()
+            if !l.eof() {
+                l.advance()
+            }
+        } else if ch == '"' {
+            if l.offset > lit_start_off {
+                parts.push(btempl_cli.ast.AttrPart {
+                    is_expr: false,
+                    value: l.src[lit_start_off..l.offset].clone(),
+                    span: btempl_cli.ast.Span.new(lit_start_pos, l.pos()),
+                })
+            }
+            l.advance()
+            if has_expr {
+                return btempl_cli.ast.Attribute {
+                    kind: .Mixed,
+                    name: name.clone(),
+                    value: "",
+                    parts,
+                    span: btempl_cli.ast.Span.new(a_start, l.pos()),
+                }
+            }
+            let val = if parts.len() == 1 {
+                parts[0].value.clone()
+            } else {
+                ""
+            }
+            return btempl_cli.ast.Attribute {
+                kind: .Static,
+                name: name.clone(),
+                value: val,
+                parts: [],
+                span: btempl_cli.ast.Span.new(a_start, l.pos()),
+            }
+        } else if ch == '{' {
+            if l.offset > lit_start_off {
+                parts.push(btempl_cli.ast.AttrPart {
+                    is_expr: false,
+                    value: l.src[lit_start_off..l.offset].clone(),
+                    span: btempl_cli.ast.Span.new(lit_start_pos, l.pos()),
+                })
+            }
+            has_expr = true
+            let e_start = l.pos()
+            l.advance()
+            let expr_raw = lex_balanced(path, mut l, '{', '}')?
+            parts.push(btempl_cli.ast.AttrPart {
+                is_expr: true,
+                value: expr_raw.trim(),
+                span: btempl_cli.ast.Span.new(e_start, l.pos()),
+            })
+            lit_start_off = l.offset
+            lit_start_pos = l.pos()
+        } else {
+            l.advance()
+        }
+    }
+
+    fail ParseError {
+        path: path.clone(),
+        message: "unterminated attribute string for '${name}'",
+        span: btempl_cli.ast.Span.new(str_start, l.pos()),
+    }
+}
+
+priv fn parse_braced_node(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
+    let start_pos = l.pos()
+    l.advance() // '{'
+    let inner = lex_balanced(path, mut l, '{', '}')?
+    let trimmed = inner.trim()
+    if trimmed == "children..." {
+        return .ChildrenSlot {
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+    if trimmed.is_empty() {
+        fail ParseError {
+            path: path.clone(),
+            message: "empty interpolation expression '{}'",
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+    .Expr {
+        code: trimmed,
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn looks_like_at_directive(l: btempl_cli.lexer.Lexer) -> bool {
+    if l.peek() != '@' {
+        return false
+    }
+    let tmp = btempl_cli.lexer.Lexer {
+        src: l.src.clone(),
+        offset: l.offset,
+        line: l.line,
+        col: l.col,
+    }
+    tmp.advance()
+    let name = tmp.scan_qualified_ident()
+    if name.is_empty() {
+        return false
+    }
+    tmp.skip_horiz_ws()
+    tmp.peek() == '('
+}
+
+priv fn parse_at_node(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
+    let start_pos = l.pos()
+    l.advance() // '@'
+    let name_start = l.pos()
+    let name = l.scan_qualified_ident()
+    if name.is_empty() {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected component name or 'raw' after '@'",
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+    let name_span = btempl_cli.ast.Span.new(name_start, l.pos())
+    l.skip_horiz_ws()
+    if l.peek() != '(' {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected '(' after '@${name}'",
+            span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+        }
+    }
+    l.advance()
+    let args_start = l.pos()
+    let args_raw = lex_balanced(path, mut l, '(', ')')?
+    let args_span = btempl_cli.ast.Span.new(args_start, l.pos())
+    let args = args_raw.trim()
+
+    if name == "raw" {
+        return .RawExpr {
+            code: args,
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+
+    let saved_off = l.offset
+    let saved_line = l.line
+    let saved_col = l.col
+    l.skip_horiz_ws()
+    if l.peek() == '{' {
+        l.advance()
+        let children = parse_body(path, mut l, "")?
+        if l.peek() != '}' {
+            fail ParseError {
+                path: path.clone(),
+                message: "expected '}' to close '@${name}' children block",
+                span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+            }
+        }
+        l.advance()
+        return .ComponentCall {
+            name,
+            name_span,
+            args,
+            args_span,
+            children,
+            has_block: true,
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+
+    l.offset = saved_off
+    l.line = saved_line
+    l.col = saved_col
+    .ComponentCall {
+        name,
+        name_span,
+        args,
+        args_span,
+        children: [],
+        has_block: false,
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn looks_like_if_stmt(l: btempl_cli.lexer.Lexer) -> bool {
+    if !l.starts_with("if") || !btempl_cli.lexer.is_ws(l.peek_at(2)) {
+        return false
+    }
+    line_has_header_brace(l, 2)
+}
+
+priv fn looks_like_match_stmt(l: btempl_cli.lexer.Lexer) -> bool {
+    if !l.starts_with("match") || !btempl_cli.lexer.is_ws(l.peek_at(5)) {
+        return false
+    }
+    line_has_header_brace(l, 5)
+}
+
+priv fn looks_like_for_stmt(l: btempl_cli.lexer.Lexer) -> bool {
+    if !l.starts_with("for") || !btempl_cli.lexer.is_ws(l.peek_at(3)) {
+        return false
+    }
+    let tmp = btempl_cli.lexer.Lexer {
+        src: l.src.clone(),
+        offset: l.offset,
+        line: l.line,
+        col: l.col,
+    }
+    tmp.advance_n(3)
+    let paren_depth: u64 = 0
+    let bracket_depth: u64 = 0
+    let saw_in = false
+    while !tmp.eof() {
+        let ch = tmp.peek()
+        if ch == '\n' || ch == '}' {
+            return false
+        }
+        if ch == '<' && paren_depth == 0 && bracket_depth == 0 {
+            // HTML tag on line, unless part of comparison; stop if followed by tag start
+            let next = tmp.peek_at(1)
+            if next == '/' || btempl_cli.lexer.is_ident_start(next) {
+                return false
+            }
+        }
+        if ch == '"' || ch == '\'' {
+            let ok = try {
+                tmp.skip_blood_string_or_comment()?
+            } catch {
+                btempl_cli.lexer.LexError { .. } => return false
+            }
+            if ok {
+                continue
+            }
+        }
+        if ch == '(' {
+            paren_depth += 1
+            tmp.advance()
+        } else if ch == ')' {
+            if paren_depth > 0 {
+                paren_depth -= 1
+            }
+            tmp.advance()
+        } else if ch == '[' {
+            bracket_depth += 1
+            tmp.advance()
+        } else if ch == ']' {
+            if bracket_depth > 0 {
+                bracket_depth -= 1
+            }
+            tmp.advance()
+        } else if ch == '{' && paren_depth == 0 && bracket_depth == 0 {
+            return saw_in
+        } else if paren_depth == 0 && bracket_depth == 0 && tmp.starts_with("in") && btempl_cli.lexer.is_ws(tmp.peek_at(2)) {
+            let prev_ok = tmp.offset > 0 && (btempl_cli.lexer.is_ws(tmp.src.byte(tmp.offset - 1)) || tmp.src.byte(tmp.offset - 1) == ')')
+            if prev_ok {
+                saw_in = true
+            }
+            tmp.advance_n(2)
+        } else if btempl_cli.lexer.is_ident_start(ch) {
+            tmp.scan_ident()
+        } else {
+            tmp.advance()
+        }
+    }
+    false
+}
+
+priv fn looks_like_let_stmt(l: btempl_cli.lexer.Lexer) -> bool {
+    if !l.starts_with("let") || !btempl_cli.lexer.is_ws(l.peek_at(3)) {
+        return false
+    }
+    let tmp = btempl_cli.lexer.Lexer {
+        src: l.src.clone(),
+        offset: l.offset,
+        line: l.line,
+        col: l.col,
+    }
+    tmp.advance_n(3)
+    let paren_depth: u64 = 0
+    let bracket_depth: u64 = 0
+    let brace_depth: u64 = 0
+    while !tmp.eof() {
+        let ch = tmp.peek()
+        if ch == '\n' {
+            return false
+        }
+        if ch == '"' || ch == '\'' {
+            let ok = try {
+                tmp.skip_blood_string_or_comment()?
+            } catch {
+                btempl_cli.lexer.LexError { .. } => return false
+            }
+            if ok {
+                continue
+            }
+        }
+        if ch == '(' {
+            paren_depth += 1
+            tmp.advance()
+        } else if ch == ')' {
+            if paren_depth > 0 {
+                paren_depth -= 1
+            }
+            tmp.advance()
+        } else if ch == '[' {
+            bracket_depth += 1
+            tmp.advance()
+        } else if ch == ']' {
+            if bracket_depth > 0 {
+                bracket_depth -= 1
+            }
+            tmp.advance()
+        } else if ch == '{' {
+            brace_depth += 1
+            tmp.advance()
+        } else if ch == '}' {
+            if brace_depth == 0 {
+                return false
+            }
+            brace_depth -= 1
+            tmp.advance()
+        } else if ch == '=' && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 {
+            if tmp.peek_at(1) != '=' {
+                return true
+            }
+            tmp.advance_n(2)
+        } else {
+            tmp.advance()
+        }
+    }
+    false
+}
+
+priv fn line_has_header_brace(l: btempl_cli.lexer.Lexer, skip_kw: u64) -> bool {
+    let tmp = btempl_cli.lexer.Lexer {
+        src: l.src.clone(),
+        offset: l.offset,
+        line: l.line,
+        col: l.col,
+    }
+    tmp.advance_n(skip_kw)
+    let paren_depth: u64 = 0
+    let bracket_depth: u64 = 0
+    while !tmp.eof() {
+        let ch = tmp.peek()
+        if ch == '\n' || ch == '}' {
+            return false
+        }
+        if ch == '"' || ch == '\'' {
+            let ok = try {
+                tmp.skip_blood_string_or_comment()?
+            } catch {
+                btempl_cli.lexer.LexError { .. } => return false
+            }
+            if ok {
+                continue
+            }
+        }
+        if ch == '(' {
+            paren_depth += 1
+            tmp.advance()
+        } else if ch == ')' {
+            if paren_depth > 0 {
+                paren_depth -= 1
+            }
+            tmp.advance()
+        } else if ch == '[' {
+            bracket_depth += 1
+            tmp.advance()
+        } else if ch == ']' {
+            if bracket_depth > 0 {
+                bracket_depth -= 1
+            }
+            tmp.advance()
+        } else if ch == '{' && paren_depth == 0 && bracket_depth == 0 {
+            return true
+        } else {
+            tmp.advance()
+        }
+    }
+    false
+}
+
+priv fn scan_header_until_brace(path: str, mut l: btempl_cli.lexer.Lexer, what: str) -> str fails { ParseError } {
+    let start_pos = l.pos()
+    let start_off = l.offset
+    let paren_depth: u64 = 0
+    let bracket_depth: u64 = 0
+    while !l.eof() {
+        if lex_skip_blood_string_or_comment(path, mut l)? {
+            continue
+        }
+        let ch = l.peek()
+        if ch == '(' {
+            paren_depth += 1
+            l.advance()
+        } else if ch == ')' {
+            if paren_depth > 0 {
+                paren_depth -= 1
+            }
+            l.advance()
+        } else if ch == '[' {
+            bracket_depth += 1
+            l.advance()
+        } else if ch == ']' {
+            if bracket_depth > 0 {
+                bracket_depth -= 1
+            }
+            l.advance()
+        } else if ch == '{' && paren_depth == 0 && bracket_depth == 0 {
+            return l.src[start_off..l.offset].trim().clone()
+        } else {
+            l.advance()
+        }
+    }
+    fail ParseError {
+        path: path.clone(),
+        message: "expected '{' after ${what}",
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn parse_if_stmt(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
+    let start_pos = l.pos()
+    l.advance_n(2) // 'if'
+    l.skip_ws()
+
+    let cond_start = l.pos()
+    let cond = scan_header_until_brace(path, mut l, "if condition")?
+    let cond_span = btempl_cli.ast.Span.new(cond_start, l.pos())
+    l.advance() // '{'
+    let then_body = parse_body(path, mut l, "")?
+    if l.peek() != '}' {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected '}' to close 'if' block",
+            span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+        }
+    }
+    l.advance()
+
+    let else_ifs: Vec<btempl_cli.ast.ElseIfBranch> = []
+    let else_body: Vec<btempl_cli.ast.BodyNode> = []
+    let has_else = false
+
+    loop {
+        let saved_off = l.offset
+        let saved_line = l.line
+        let saved_col = l.col
+        l.skip_ws()
+        if l.starts_with("else") && !btempl_cli.lexer.is_ident_continue(l.peek_at(4)) {
+            let else_start = l.pos()
+            l.advance_n(4)
+            l.skip_ws()
+            if l.starts_with("if") && !btempl_cli.lexer.is_ident_continue(l.peek_at(2)) {
+                l.advance_n(2)
+                l.skip_ws()
+                let ei_cond_start = l.pos()
+                let ei_cond = scan_header_until_brace(path, mut l, "else if condition")?
+                let ei_cond_span = btempl_cli.ast.Span.new(ei_cond_start, l.pos())
+                l.advance() // '{'
+                let ei_body = parse_body(path, mut l, "")?
+                if l.peek() != '}' {
+                    fail ParseError {
+                        path: path.clone(),
+                        message: "expected '}' to close 'else if' block",
+                        span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+                    }
+                }
+                l.advance()
+                else_ifs.push(btempl_cli.ast.ElseIfBranch {
+                    cond: ei_cond,
+                    cond_span: ei_cond_span,
+                    body: ei_body,
+                    span: btempl_cli.ast.Span.new(else_start, l.pos()),
+                })
+            } else {
+                if l.peek() != '{' {
+                    fail ParseError {
+                        path: path.clone(),
+                        message: "expected '{' after 'else'",
+                        span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+                    }
+                }
+                l.advance()
+                else_body = parse_body(path, mut l, "")?
+                if l.peek() != '}' {
+                    fail ParseError {
+                        path: path.clone(),
+                        message: "expected '}' to close 'else' block",
+                        span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+                    }
+                }
+                l.advance()
+                has_else = true
+                break
+            }
+        } else {
+            l.offset = saved_off
+            l.line = saved_line
+            l.col = saved_col
+            break
+        }
+    }
+
+    .IfStmt {
+        cond,
+        cond_span,
+        then_body,
+        else_ifs,
+        else_body,
+        has_else,
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn parse_for_stmt(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
+    let start_pos = l.pos()
+    l.advance_n(3) // 'for'
+    l.skip_ws()
+
+    let header_start = l.pos()
+    let header = scan_header_until_brace(path, mut l, "for header")?
+    let header_span = btempl_cli.ast.Span.new(header_start, l.pos())
+
+    let split_idx = find_for_in_keyword(header)
+    if split_idx == header.len() {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected 'in' in 'for' loop header",
+            span: header_span,
+        }
+    }
+    let binding = header[0..split_idx].trim().clone()
+    let iter_expr = header[(split_idx + 2)..header.len()].trim().clone()
+    if binding.is_empty() || iter_expr.is_empty() {
+        fail ParseError {
+            path: path.clone(),
+            message: "invalid 'for' loop header '${header}'",
+            span: header_span,
+        }
+    }
+
+    l.advance() // '{'
+    let body = parse_body(path, mut l, "")?
+    if l.peek() != '}' {
+        fail ParseError {
+            path: path.clone(),
+            message: "expected '}' to close 'for' block",
+            span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+        }
+    }
+    l.advance()
+
+    .ForStmt {
+        binding,
+        iter_expr,
+        header_span,
+        body,
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn find_for_in_keyword(header: str) -> u64 {
+    let tmp = btempl_cli.lexer.Lexer.new(header)
+    let paren_depth: u64 = 0
+    let bracket_depth: u64 = 0
+    let brace_depth: u64 = 0
+    while !tmp.eof() {
+        let ch = tmp.peek()
+        if ch == '"' || ch == '\'' {
+            let ok = try {
+                tmp.skip_blood_string_or_comment()?
+            } catch {
+                btempl_cli.lexer.LexError { .. } => return header.len()
+            }
+            if ok {
+                continue
+            }
+        }
+        if ch == '(' {
+            paren_depth += 1
+            tmp.advance()
+        } else if ch == ')' {
+            if paren_depth > 0 {
+                paren_depth -= 1
+            }
+            tmp.advance()
+        } else if ch == '[' {
+            bracket_depth += 1
+            tmp.advance()
+        } else if ch == ']' {
+            if bracket_depth > 0 {
+                bracket_depth -= 1
+            }
+            tmp.advance()
+        } else if ch == '{' {
+            brace_depth += 1
+            tmp.advance()
+        } else if ch == '}' {
+            if brace_depth > 0 {
+                brace_depth -= 1
+            }
+            tmp.advance()
+        } else if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && tmp.starts_with("in") && btempl_cli.lexer.is_ws(tmp.peek_at(2)) {
+            let prev_ok = tmp.offset > 0 && (btempl_cli.lexer.is_ws(header.byte(tmp.offset - 1)) || header.byte(tmp.offset - 1) == ')')
+            if prev_ok {
+                return tmp.offset
+            }
+            tmp.advance_n(2)
+        } else if btempl_cli.lexer.is_ident_start(ch) {
+            tmp.scan_ident()
+        } else {
+            tmp.advance()
+        }
+    }
+    header.len()
+}
+
+priv fn parse_match_stmt(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
+    let start_pos = l.pos()
+    l.advance_n(5) // 'match'
+    l.skip_ws()
+
+    let expr_start = l.pos()
+    let expr = scan_header_until_brace(path, mut l, "match expression")?
+    let expr_span = btempl_cli.ast.Span.new(expr_start, l.pos())
+    l.advance() // '{'
+
+    let arms: Vec<btempl_cli.ast.MatchArm> = []
+    loop {
+        l.skip_ws()
+        while l.skip_blood_line_comment() {
+            l.skip_ws()
+        }
+        if l.eof() {
+            fail ParseError {
+                path: path.clone(),
+                message: "unclosed 'match' block: expected '}'",
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            }
+        }
+        if l.peek() == '}' {
+            l.advance()
+            break
+        }
+
+        let arm_start = l.pos()
+        let pat_start = l.pos()
+        let pat_start_off = l.offset
+        let paren_depth: u64 = 0
+        let bracket_depth: u64 = 0
+        let brace_depth: u64 = 0
+        while !l.eof() {
+            if lex_skip_blood_string_or_comment(path, mut l)? {
+                continue
+            }
+            if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && l.starts_with("=>") {
+                break
+            }
+            let ch = l.peek()
+            if ch == '(' {
+                paren_depth += 1
+            } else if ch == ')' {
+                if paren_depth > 0 {
+                    paren_depth -= 1
+                }
+            } else if ch == '[' {
+                bracket_depth += 1
+            } else if ch == ']' {
+                if bracket_depth > 0 {
+                    bracket_depth -= 1
+                }
+            } else if ch == '{' {
+                brace_depth += 1
+            } else if ch == '}' {
+                if brace_depth == 0 {
+                    fail ParseError {
+                        path: path.clone(),
+                        message: "expected '=>' in match arm",
+                        span: btempl_cli.ast.Span.new(arm_start, l.pos()),
+                    }
+                }
+                brace_depth -= 1
+            }
+            l.advance()
+        }
+        if !l.starts_with("=>") {
+            fail ParseError {
+                path: path.clone(),
+                message: "expected '=>' in match arm",
+                span: btempl_cli.ast.Span.new(arm_start, l.pos()),
+            }
+        }
+        let pattern = l.src[pat_start_off..l.offset].trim().clone()
+        let pattern_span = btempl_cli.ast.Span.new(pat_start, l.pos())
+        l.advance_n(2) // '=>'
+        l.skip_ws()
+
+        let arm_body: Vec<btempl_cli.ast.BodyNode> = []
+        if l.peek() == '{' {
+            l.advance()
+            arm_body = parse_body(path, mut l, "")?
+            if l.peek() != '}' {
+                fail ParseError {
+                    path: path.clone(),
+                    message: "expected '}' to close match arm block",
+                    span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+                }
+            }
+            l.advance()
+        } else if l.peek() == '<' {
+            arm_body.push(parse_element(path, mut l)?)
+        } else if l.peek() == '@' && looks_like_at_directive(l) {
+            arm_body.push(parse_at_node(path, mut l)?)
+        } else {
+            fail ParseError {
+                path: path.clone(),
+                message: "expected '{', HTML element, or '@Component' in match arm",
+                span: btempl_cli.ast.Span.new(l.pos(), l.pos()),
+            }
+        }
+
+        l.skip_ws()
+        if l.peek() == ',' {
+            l.advance()
+        }
+
+        arms.push(btempl_cli.ast.MatchArm {
+            pattern,
+            pattern_span,
+            body: arm_body,
+            span: btempl_cli.ast.Span.new(arm_start, l.pos()),
+        })
+    }
+
+    .MatchStmt {
+        expr,
+        expr_span,
+        arms,
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn parse_let_stmt(path: str, mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode fails { ParseError } {
+    let start_pos = l.pos()
+    let start_off = l.offset
+    let paren_depth: u64 = 0
+    let bracket_depth: u64 = 0
+    let brace_depth: u64 = 0
+
+    while !l.eof() {
+        if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 {
+            if l.peek() == '\n' || l.peek() == '}' || l.starts_with("//") {
+                break
+            }
+        }
+        if lex_skip_blood_string_or_comment(path, mut l)? {
+            continue
+        }
+        let ch = l.peek()
+        if ch == '(' {
+            paren_depth += 1
+        } else if ch == ')' {
+            if paren_depth > 0 {
+                paren_depth -= 1
+            }
+        } else if ch == '[' {
+            bracket_depth += 1
+        } else if ch == ']' {
+            if bracket_depth > 0 {
+                bracket_depth -= 1
+            }
+        } else if ch == '{' {
+            brace_depth += 1
+        } else if ch == '}' {
+            if brace_depth > 0 {
+                brace_depth -= 1
+            }
+        }
+        l.advance()
+    }
+
+    let raw = l.src[start_off..l.offset].trim().clone()
+    let code = if raw.ends_with(";") {
+        raw[0..(raw.len() - 1)].trim().clone()
+    } else {
+        raw
+    }
+
+    .LetStmt {
+        code,
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn parse_text(mut l: btempl_cli.lexer.Lexer) -> btempl_cli.ast.BodyNode {
+    let start_pos = l.pos()
+    let start_off = l.offset
+
+    while !l.eof() {
+        let ch = l.peek()
+        if ch == '<' || ch == '{' || ch == '}' {
+            break
+        }
+        if ch == '@' && looks_like_at_directive(l) {
+            break
+        }
+        if ch == '\n' {
+            // Stop before newline if the next line starts a tag, block close, comment, directive, or Blood statement.
+            let tmp = btempl_cli.lexer.Lexer {
+                src: l.src.clone(),
+                offset: l.offset,
+                line: l.line,
+                col: l.col,
+            }
+            tmp.advance()
+            tmp.skip_horiz_ws()
+            if tmp.eof()
+                || tmp.peek() == '<'
+                || tmp.peek() == '}'
+                || tmp.peek() == '{'
+                || tmp.starts_with("//")
+                || (tmp.peek() == '@' && looks_like_at_directive(tmp))
+                || looks_like_if_stmt(tmp)
+                || looks_like_for_stmt(tmp)
+                || looks_like_match_stmt(tmp)
+                || looks_like_let_stmt(tmp) {
+                break
+            }
+        }
+        l.advance()
+    }
+
+    .Text {
+        value: l.src[start_off..l.offset].clone(),
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+priv fn lex_balanced(path: str, mut l: btempl_cli.lexer.Lexer, open: u8, close: u8) -> str fails { ParseError } {
+    try {
+        l.scan_balanced(open, close)?
+    } catch {
+        btempl_cli.lexer.LexError { message, span } => {
+            fail ParseError {
+                path: path.clone(),
+                message,
+                span,
+            }
+        }
+    }
+}
+
+priv fn lex_quoted_string(path: str, mut l: btempl_cli.lexer.Lexer, quote: u8) -> str fails { ParseError } {
+    try {
+        l.scan_quoted_string(quote)?
+    } catch {
+        btempl_cli.lexer.LexError { message, span } => {
+            fail ParseError {
+                path: path.clone(),
+                message,
+                span,
+            }
+        }
+    }
+}
+
+priv fn lex_skip_blood_string_or_comment(path: str, mut l: btempl_cli.lexer.Lexer) -> bool fails { ParseError } {
+    try {
+        l.skip_blood_string_or_comment()?
+    } catch {
+        btempl_cli.lexer.LexError { message, span } => {
+            fail ParseError {
+                path: path.clone(),
+                message,
+                span,
+            }
+        }
+    }
+}
+
+test "parser_top_level_blood_and_templ_signature" {
+    let src = "namespace demo.views\n// templ NotATempl()\npub fn helper() -> str {\n    let s = \"templ AlsoNot()\"\n    s\n}\npub templ Page(title: str, mut items: Map<str, Vec<u64>>) fails { std.NotFound } needs { std.sys.Clock, web.Csrf } {\n    <!DOCTYPE html>\n    <!-- hi -->\n    <br>\n    <input type=\"text\" disabled?={ true } hx-boost { attrs... }/>\n}\n"
+    let f = parse("page.btempl", src)?
+    assert f.items.len() == 2
+    match f.items[0] {
+        .Blood { code, .. } => {
+            assert code.contains("namespace demo.views")
+            assert code.contains("pub fn helper()")
+        }
+        _ => assert false
+    }
+    match f.items[1] {
+        .Templ { decl } => {
+            assert decl.is_pub
+            assert decl.name == "Page"
+            assert decl.params.len() == 2
+            assert decl.params[0].mode == ""
+            assert decl.params[0].name == "title"
+            assert decl.params[0].ty == "str"
+            assert decl.params[1].mode == "mut"
+            assert decl.params[1].name == "items"
+            assert decl.params[1].ty == "Map<str, Vec<u64>>"
+            assert decl.needs_clauses.len() == 2
+            assert decl.needs_clauses[0] == "std.sys.Clock"
+            assert decl.needs_clauses[1] == "web.Csrf"
+            assert decl.fails_clauses.len() == 1
+            assert decl.fails_clauses[0] == "std.NotFound"
+            assert decl.body.len() == 4
+        }
+        _ => assert false
+    }
+}
+
+test "parser_attrs_control_flow_prose_and_raw_text" {
+    let src = "templ View(name: str, items: Vec<str>, ok: bool) {\n    // comment line\n    let cls = \"active\"\n    <div class=\"btn { cls } end\" href={ url }>\n        <p>Click if you want for match let</p>\n        <script>function f() { return { a: 1 }; }</script>\n        <style>.box { color: red; }</style>\n        if ok {\n            @raw(html_str)\n        } else if name == \"a\" {\n            @ui.Card(name) {\n                { children... }\n            }\n        } else {\n            @Badge(name)\n        }\n        for item in items {\n            <span>{ item }</span>\n        }\n        match ok {\n            true => <b>yes</b>,\n            false => {\n                <i>no</i>\n            }\n        }\n    </div>\n}\n"
+    let f = parse("view.btempl", src)?
+    assert f.items.len() == 1
+    match f.items[0] {
+        .Templ { decl } => {
+            assert decl.body.len() == 2
+            match decl.body[0] {
+                .LetStmt { code, .. } => assert code == "let cls = \"active\""
+                _ => assert false
+            }
+            match decl.body[1] {
+                .Element { tag, attrs, children, .. } => {
+                    assert tag == "div"
+                    assert attrs.len() == 2
+                    assert attrs[0].kind == .Mixed
+                    assert attrs[0].parts.len() == 3
+                    assert attrs[1].kind == .Expr
+                    assert attrs[1].value == "url"
+                    assert children.len() == 6
+                    match children[0] {
+                        .Element { tag: ptag, children: pchildren, .. } => {
+                            assert ptag == "p"
+                            assert pchildren.len() == 1
+                            match pchildren[0] {
+                                .Text { value, .. } => assert value == "Click if you want for match let"
+                                _ => assert false
+                            }
+                        }
+                        _ => assert false
+                    }
+                    match children[1] {
+                        .Element { tag: stag, children: schildren, .. } => {
+                            assert stag == "script"
+                            assert schildren.len() == 1
+                        }
+                        _ => assert false
+                    }
+                    match children[2] {
+                        .Element { tag: sttag, children: stchildren, .. } => {
+                            assert sttag == "style"
+                            assert stchildren.len() == 1
+                        }
+                        _ => assert false
+                    }
+                    match children[3] {
+                        .IfStmt { else_ifs, has_else, .. } => {
+                            assert else_ifs.len() == 1
+                            assert has_else
+                        }
+                        _ => assert false
+                    }
+                    match children[4] {
+                        .ForStmt { binding, iter_expr, .. } => {
+                            assert binding == "item"
+                            assert iter_expr == "items"
+                        }
+                        _ => assert false
+                    }
+                    match children[5] {
+                        .MatchStmt { expr, arms, .. } => {
+                            assert expr == "ok"
+                            assert arms.len() == 2
+                        }
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "parser_errors_mismatched_and_unclosed" {
+    let r1 = try {
+        parse("bad.btempl", "templ A() { <div></span> }")?
+        false
+    } catch {
+        ParseError { path, message, .. } => {
+            path == "bad.btempl" && message.contains("mismatched closing tag")
+        }
+    }
+    assert r1
+
+    let r2 = try {
+        parse("bad.btempl", "templ A() { <div><p>hi }")?
+        false
+    } catch {
+        ParseError { message, .. } => message.contains("unclosed element")
+    }
+    assert r2
+}

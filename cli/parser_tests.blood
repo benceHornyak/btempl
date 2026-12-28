@@ -1,0 +1,774 @@
+namespace btempl_cli.parser
+
+// ============================================================================
+// 1. Top-level Blood passthrough & interleaved templ declarations
+// ============================================================================
+
+test "top-level Blood passthrough ignores templ in strings/comments and interleaves multiple templs" {
+    let src = """
+namespace app.views
+
+// templ Bar() {}
+pub struct User {
+    pub name: str,
+}
+
+pub enum Status {
+    Ok(str),
+    Err(str),
+}
+
+pub fn decoy() -> str {
+    // templ Bar() {}
+    let s = "templ Foo() {}"
+    s
+}
+
+templ PrivateBanner() {
+    <div>banner</div>
+}
+
+pub fn middle_helper(x: u64) -> u64 {
+    x + 1
+}
+
+pub templ PublicCard(user: User) {
+    <article>{ user.name }</article>
+}
+
+pub fn trailing_helper() -> bool {
+    true
+}
+"""
+    let f = parse("views/home.btempl", src)?
+    assert f.path == "views/home.btempl"
+    assert f.items.len() == 5
+
+    match f.items[0] {
+        .Blood { code, .. } => {
+            assert code.contains("namespace app.views")
+            assert code.contains("pub struct User")
+            assert code.contains("pub enum Status")
+            assert code.contains("pub fn decoy()")
+            assert code.contains("templ Foo() {}")
+            assert code.contains("// templ Bar() {}")
+        }
+        _ => assert false
+    }
+
+    match f.items[1] {
+        .Templ { decl } => {
+            assert !decl.is_pub
+            assert decl.name == "PrivateBanner"
+            assert decl.params.is_empty()
+            assert decl.body.len() == 1
+        }
+        _ => assert false
+    }
+
+    match f.items[2] {
+        .Blood { code, .. } => {
+            assert code.contains("pub fn middle_helper(x: u64) -> u64")
+        }
+        _ => assert false
+    }
+
+    match f.items[3] {
+        .Templ { decl } => {
+            assert decl.is_pub
+            assert decl.name == "PublicCard"
+            assert decl.params.len() == 1
+            assert decl.params[0].name == "user"
+            assert decl.params[0].ty == "User"
+            assert decl.body.len() == 1
+        }
+        _ => assert false
+    }
+
+    match f.items[4] {
+        .Blood { code, .. } => {
+            assert code.contains("pub fn trailing_helper() -> bool")
+        }
+        _ => assert false
+    }
+}
+
+// ============================================================================
+// 2. templ signatures: params, modes, generics, fn types, needs/fails clauses
+// ============================================================================
+
+test "templ signature with zero params and empty body" {
+    let f = parse("empty.btempl", "templ Empty() {}")?
+    assert f.items.len() == 1
+    match f.items[0] {
+        .Templ { decl } => {
+            assert !decl.is_pub
+            assert decl.name == "Empty"
+            assert decl.params.is_empty()
+            assert decl.needs_clauses.is_empty()
+            assert decl.fails_clauses.is_empty()
+            assert decl.body.is_empty()
+        }
+        _ => assert false
+    }
+}
+
+test "templ signature with mut, move, nested generics, and function types" {
+    let src = "pub templ Complex(\n    title: str,\n    mut data: Vec<Map<str, Option<u64>>>,\n    move handler: (u64, str) -> bool,\n    render: () -> str fails { AppError },\n) {\n    <div>{ title }</div>\n}\n"
+    let f = parse("sig.btempl", src)?
+    assert f.items.len() == 1
+    match f.items[0] {
+        .Templ { decl } => {
+            assert decl.is_pub
+            assert decl.name == "Complex"
+            assert decl.params.len() == 4
+
+            assert decl.params[0].mode == ""
+            assert decl.params[0].name == "title"
+            assert decl.params[0].ty == "str"
+
+            assert decl.params[1].mode == "mut"
+            assert decl.params[1].name == "data"
+            assert decl.params[1].ty == "Vec<Map<str, Option<u64>>>"
+
+            assert decl.params[2].mode == "move"
+            assert decl.params[2].name == "handler"
+            assert decl.params[2].ty == "(u64, str) -> bool"
+
+            assert decl.params[3].mode == ""
+            assert decl.params[3].name == "render"
+            assert decl.params[3].ty == "() -> str fails { AppError }"
+        }
+        _ => assert false
+    }
+}
+
+test "templ signature supports needs and fails clauses in both orders" {
+    let src = """
+pub templ NeedsThenFails(id: u64) needs { web.Csrf, std.sys.Clock } fails { AppError, std.sys.IoError } {
+    <span>{ id }</span>
+}
+
+templ FailsThenNeeds(id: u64) fails { AppError, std.sys.IoError } needs { web.Csrf, std.sys.Clock } {
+    <span>{ id }</span>
+}
+"""
+    let f = parse("clauses.btempl", src)?
+    assert f.items.len() == 2
+
+    match f.items[0] {
+        .Templ { decl } => {
+            assert decl.is_pub
+            assert decl.name == "NeedsThenFails"
+            assert decl.needs_clauses.len() == 2
+            assert decl.needs_clauses[0] == "web.Csrf"
+            assert decl.needs_clauses[1] == "std.sys.Clock"
+            assert decl.fails_clauses.len() == 2
+            assert decl.fails_clauses[0] == "AppError"
+            assert decl.fails_clauses[1] == "std.sys.IoError"
+        }
+        _ => assert false
+    }
+
+    match f.items[1] {
+        .Templ { decl } => {
+            assert !decl.is_pub
+            assert decl.name == "FailsThenNeeds"
+            assert decl.needs_clauses.len() == 2
+            assert decl.needs_clauses[0] == "web.Csrf"
+            assert decl.needs_clauses[1] == "std.sys.Clock"
+            assert decl.fails_clauses.len() == 2
+            assert decl.fails_clauses[0] == "AppError"
+            assert decl.fails_clauses[1] == "std.sys.IoError"
+        }
+        _ => assert false
+    }
+}
+
+// ============================================================================
+// 3. HTML5 elements: doctype, comments, nesting, self-closing, void, raw text
+// ============================================================================
+
+test "HTML5 doctype, comments, nested elements, and self-closing svg" {
+    let src = """
+templ Doc() {
+    <!DOCTYPE html>
+    <!-- page comment -->
+    <html lang="en">
+        <body>
+            <svg viewBox="0 0 24 24" />
+        </body>
+    </html>
+}
+"""
+    let f = parse("doc.btempl", src)?
+    assert f.items.len() == 1
+    match f.items[0] {
+        .Templ { decl } => {
+            assert decl.body.len() == 3
+            match decl.body[0] {
+                .Doctype { value, .. } => assert value == "<!DOCTYPE html>"
+                _ => assert false
+            }
+            match decl.body[1] {
+                .Comment { text, .. } => assert text == " page comment "
+                _ => assert false
+            }
+            match decl.body[2] {
+                .Element { tag, children, self_closing, is_void, .. } => {
+                    assert tag == "html"
+                    assert !self_closing
+                    assert !is_void
+                    assert children.len() == 1
+                    match children[0] {
+                        .Element { tag: btag, children: bchildren, .. } => {
+                            assert btag == "body"
+                            assert bchildren.len() == 1
+                            match bchildren[0] {
+                                .Element { tag: stag, attrs, children: schildren, self_closing: sc, is_void: iv, .. } => {
+                                    assert stag == "svg"
+                                    assert attrs.len() == 1
+                                    assert attrs[0].name == "viewBox"
+                                    assert attrs[0].value == "0 0 24 24"
+                                    assert schildren.is_empty()
+                                    assert sc
+                                    assert !iv
+                                }
+                                _ => assert false
+                            }
+                        }
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "HTML5 void elements parse with and without trailing slash" {
+    let src = """
+templ Voids() {
+    <br>
+    <br/>
+    <hr>
+    <hr />
+    <img src="a">
+    <img src="b" />
+    <input type="text">
+    <input type="checkbox"/>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width" />
+    <link rel="stylesheet">
+    <link rel="icon" href="/favicon.ico" />
+    <area shape="rect">
+    <base href="/">
+    <col span="2">
+    <embed src="x.swf">
+    <param name="a" value="b">
+    <source src="a.mp4">
+    <track kind="subtitles">
+    <wbr>
+}
+"""
+    let f = parse("voids.btempl", src)?
+    match f.items[0] {
+        .Templ { decl } => {
+            assert decl.body.len() == 20
+            let expected_tags: Vec<str> = [
+                "br", "br", "hr", "hr", "img", "img", "input", "input",
+                "meta", "meta", "link", "link",
+                "area", "base", "col", "embed", "param", "source", "track", "wbr",
+            ]
+            let expected_sc: Vec<bool> = [
+                false, true, false, true, false, true, false, true,
+                false, true, false, true,
+                false, false, false, false, false, false, false, false,
+            ]
+            for i in 0..expected_tags.len() {
+                match decl.body[i] {
+                    .Element { tag, children, self_closing, is_void, .. } => {
+                        assert tag == expected_tags[i]
+                        assert is_void
+                        assert self_closing == expected_sc[i]
+                        assert children.is_empty()
+                    }
+                    _ => assert false
+                }
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "raw text script and style preserve braces and angle-bracket operators" {
+    let src = """
+templ Assets() {
+    <script>if (a < b && c < d) { function() { return 1; } }</script>
+    <style>.card > .title { color: red; } @media (max-width: 600px) { .a { display: none; } }</style>
+}
+"""
+    let f = parse("assets.btempl", src)?
+    match f.items[0] {
+        .Templ { decl } => {
+            assert decl.body.len() == 2
+            match decl.body[0] {
+                .Element { tag, children, .. } => {
+                    assert tag == "script"
+                    assert children.len() == 1
+                    match children[0] {
+                        .Text { value, .. } => {
+                            assert value == "if (a < b && c < d) { function() { return 1; } }"
+                        }
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+            match decl.body[1] {
+                .Element { tag, children, .. } => {
+                    assert tag == "style"
+                    assert children.len() == 1
+                    match children[0] {
+                        .Text { value, .. } => {
+                            assert value == ".card > .title { color: red; } @media (max-width: 600px) { .a { display: none; } }"
+                        }
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+// ============================================================================
+// 4. All 6 attribute kinds
+// ============================================================================
+
+test "all 6 attribute kinds: Static, Mixed, Expr, Bool, CondBool, Spread" {
+    let src = """
+templ Attrs(active_cls: str, size: str, url: str, payload: str, is_checked: bool, enabled: bool) {
+    <button
+        class="a b"
+        data-x='1'
+        class="btn { active_cls } { size }"
+        href={ url }
+        hx-vals={ payload }
+        disabled
+        novalidate
+        hx-boost
+        checked?={ is_checked }
+        disabled?={ !enabled }
+        { extra_attrs... }
+    >Go</button>
+}
+"""
+    let f = parse("attrs.btempl", src)?
+    match f.items[0] {
+        .Templ { decl } => {
+            assert decl.body.len() == 1
+            match decl.body[0] {
+                .Element { tag, attrs, .. } => {
+                    assert tag == "button"
+                    assert attrs.len() == 11
+
+                    // Static (double-quoted)
+                    assert attrs[0].kind == .Static
+                    assert attrs[0].name == "class"
+                    assert attrs[0].value == "a b"
+                    assert attrs[0].parts.is_empty()
+
+                    // Static (single-quoted)
+                    assert attrs[1].kind == .Static
+                    assert attrs[1].name == "data-x"
+                    assert attrs[1].value == "1"
+                    assert attrs[1].parts.is_empty()
+
+                    // Mixed
+                    assert attrs[2].kind == .Mixed
+                    assert attrs[2].name == "class"
+                    assert attrs[2].parts.len() == 4
+                    assert !attrs[2].parts[0].is_expr
+                    assert attrs[2].parts[0].value == "btn "
+                    assert attrs[2].parts[1].is_expr
+                    assert attrs[2].parts[1].value == "active_cls"
+                    assert !attrs[2].parts[2].is_expr
+                    assert attrs[2].parts[2].value == " "
+                    assert attrs[2].parts[3].is_expr
+                    assert attrs[2].parts[3].value == "size"
+
+                    // Expr
+                    assert attrs[3].kind == .Expr
+                    assert attrs[3].name == "href"
+                    assert attrs[3].value == "url"
+
+                    assert attrs[4].kind == .Expr
+                    assert attrs[4].name == "hx-vals"
+                    assert attrs[4].value == "payload"
+
+                    // Bool
+                    assert attrs[5].kind == .Bool
+                    assert attrs[5].name == "disabled"
+                    assert attrs[5].value == ""
+
+                    assert attrs[6].kind == .Bool
+                    assert attrs[6].name == "novalidate"
+
+                    assert attrs[7].kind == .Bool
+                    assert attrs[7].name == "hx-boost"
+
+                    // CondBool
+                    assert attrs[8].kind == .CondBool
+                    assert attrs[8].name == "checked"
+                    assert attrs[8].value == "is_checked"
+
+                    assert attrs[9].kind == .CondBool
+                    assert attrs[9].name == "disabled"
+                    assert attrs[9].value == "!enabled"
+
+                    // Spread
+                    assert attrs[10].kind == .Spread
+                    assert attrs[10].name == ""
+                    assert attrs[10].value == "extra_attrs"
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+// ============================================================================
+// 5. Expressions, @raw, and @Component calls (with and without children block)
+// ============================================================================
+
+test "expressions, children slot, raw directive, and component calls" {
+    let src = """
+templ Page(title: str, user: User, a: u64, b: u64, trusted_html: str) {
+    <p>{ user.name }</p>
+    <span>{ a + b }</span>
+    @raw(trusted_html)
+    @Badge("ok")
+    @ui.Layout(title) {
+        <main>{ children... }</main>
+    }
+}
+"""
+    let f = parse("comp.btempl", src)?
+    match f.items[0] {
+        .Templ { decl } => {
+            assert decl.body.len() == 5
+            assert btempl_cli.ast.templ_uses_children(decl)
+
+            // <p>{ user.name }</p>
+            match decl.body[0] {
+                .Element { tag, children, .. } => {
+                    assert tag == "p"
+                    assert children.len() == 1
+                    match children[0] {
+                        .Expr { code, .. } => assert code == "user.name"
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+
+            // <span>{ a + b }</span>
+            match decl.body[1] {
+                .Element { tag, children, .. } => {
+                    assert tag == "span"
+                    assert children.len() == 1
+                    match children[0] {
+                        .Expr { code, .. } => assert code == "a + b"
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+
+            // @raw(trusted_html)
+            match decl.body[2] {
+                .RawExpr { code, .. } => assert code == "trusted_html"
+                _ => assert false
+            }
+
+            // @Badge("ok")
+            match decl.body[3] {
+                .ComponentCall { name, args, children, has_block, .. } => {
+                    assert name == "Badge"
+                    assert args == "\"ok\""
+                    assert !has_block
+                    assert children.is_empty()
+                }
+                _ => assert false
+            }
+
+            // @ui.Layout(title) { <main>{ children... }</main> }
+            match decl.body[4] {
+                .ComponentCall { name, args, children, has_block, .. } => {
+                    assert name == "ui.Layout"
+                    assert args == "title"
+                    assert has_block
+                    assert children.len() == 1
+                    match children[0] {
+                        .Element { tag, children: mchildren, .. } => {
+                            assert tag == "main"
+                            assert mchildren.len() == 1
+                            match mchildren[0] {
+                                .ChildrenSlot { .. } => {}
+                                _ => assert false
+                            }
+                        }
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+// ============================================================================
+// 6. Interleaved Blood control flow, let, prose disambiguation, // comments
+// ============================================================================
+
+test "interleaved if/else-if/else, for (single and tuple), match, let, and // comments" {
+    let src = """
+templ ControlFlow(a: bool, b: bool, items: Vec<str>, pairs: Vec<(u64, str)>, status: Result<str, str>) {
+    // compute CSRF token
+    let token = web.Csrf.token()
+    // conditional branch
+    if a {
+        <p>A</p>
+    } else if b {
+        <p>B</p>
+    } else {
+        <p>C</p>
+    }
+    for item in items {
+        <li>{ item }</li>
+    }
+    for (i, item) in pairs {
+        <li>{ i }: { item }</li>
+    }
+    match status {
+        .Ok(v) => {
+            <span>{ v }</span>
+        },
+        .Err(e) => <em>{ e }</em>
+    }
+}
+"""
+    let f = parse("cf.btempl", src)?
+    match f.items[0] {
+        .Templ { decl } => {
+            // Comments are skipped; expect LetStmt, IfStmt, ForStmt, ForStmt, MatchStmt
+            assert decl.body.len() == 5
+
+            match decl.body[0] {
+                .LetStmt { code, .. } => {
+                    assert code == "let token = web.Csrf.token()"
+                }
+                _ => assert false
+            }
+
+            match decl.body[1] {
+                .IfStmt { cond, then_body, else_ifs, else_body, has_else, .. } => {
+                    assert cond == "a"
+                    assert then_body.len() == 1
+                    assert else_ifs.len() == 1
+                    assert else_ifs[0].cond == "b"
+                    assert else_ifs[0].body.len() == 1
+                    assert has_else
+                    assert else_body.len() == 1
+                }
+                _ => assert false
+            }
+
+            match decl.body[2] {
+                .ForStmt { binding, iter_expr, body, .. } => {
+                    assert binding == "item"
+                    assert iter_expr == "items"
+                    assert body.len() == 1
+                }
+                _ => assert false
+            }
+
+            match decl.body[3] {
+                .ForStmt { binding, iter_expr, body, .. } => {
+                    assert binding == "(i, item)"
+                    assert iter_expr == "pairs"
+                    assert body.len() == 1
+                }
+                _ => assert false
+            }
+
+            match decl.body[4] {
+                .MatchStmt { expr, arms, .. } => {
+                    assert expr == "status"
+                    assert arms.len() == 2
+                    assert arms[0].pattern == ".Ok(v)"
+                    assert arms[0].body.len() == 1
+                    match arms[0].body[0] {
+                        .Element { tag, .. } => assert tag == "span"
+                        _ => assert false
+                    }
+                    assert arms[1].pattern == ".Err(e)"
+                    assert arms[1].body.len() == 1
+                    match arms[1].body[0] {
+                        .Element { tag, .. } => assert tag == "em"
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "prose text containing Blood keywords parses as BodyNode.Text, not control flow" {
+    let src = """
+templ Prose() {
+    <p>Click if you want for match let</p>
+    <p>if you want to continue</p>
+    <p>for more details visit our page</p>
+    <p>match your preferences here</p>
+    <p>let us know what you think</p>
+}
+"""
+    let f = parse("prose.btempl", src)?
+    match f.items[0] {
+        .Templ { decl } => {
+            assert decl.body.len() == 5
+            let expected: Vec<str> = [
+                "Click if you want for match let",
+                "if you want to continue",
+                "for more details visit our page",
+                "match your preferences here",
+                "let us know what you think",
+            ]
+            for i in 0..expected.len() {
+                match decl.body[i] {
+                    .Element { tag, children, .. } => {
+                        assert tag == "p"
+                        assert children.len() == 1
+                        match children[0] {
+                            .Text { value, .. } => assert value == expected[i]
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+        }
+        _ => assert false
+    }
+}
+
+// ============================================================================
+// 7. Error cases with accurate path and line/col spans
+// ============================================================================
+
+test "error: mismatched closing tag reports accurate path and line/col" {
+    let src = "templ Bad() {\n    <div></span>\n}\n"
+    let ok = try {
+        parse("err/mismatch.btempl", src)?
+        false
+    } catch {
+        ParseError { path, message, span } => {
+            path == "err/mismatch.btempl"
+                && message.contains("mismatched closing tag")
+                && message.contains("</span>")
+                && message.contains("</div>")
+                && span.start.line == 2
+                && span.start.col == 10
+        }
+    }
+    assert ok
+}
+
+test "error: unclosed element before parent closing tag and before block close" {
+    // <div><p>hello</div>: <p> expects </p> at line 2 col 18
+    let src1 = "templ Bad1() {\n    <div><p>hello</div>\n}\n"
+    let ok1 = try {
+        parse("err/unclosed1.btempl", src1)?
+        false
+    } catch {
+        ParseError { path, message, span } => {
+            path == "err/unclosed1.btempl"
+                && message.contains("mismatched closing tag")
+                && message.contains("</p>")
+                && span.start.line == 2
+                && span.start.col == 18
+        }
+    }
+    assert ok1
+
+    // <div><p>hello\n}: <p> unclosed before '}' at line 3 col 1
+    let src2 = "templ Bad2() {\n    <div><p>hello\n}\n"
+    let ok2 = try {
+        parse("err/unclosed2.btempl", src2)?
+        false
+    } catch {
+        ParseError { path, message, span } => {
+            path == "err/unclosed2.btempl"
+                && message.contains("unclosed element '<p>'")
+                && span.start.line == 3
+                && span.start.col == 1
+        }
+    }
+    assert ok2
+}
+
+test "error: unclosed interpolation expression reports accurate path and line/col" {
+    let src = "templ BadExpr() {\n    { expr"
+    let ok = try {
+        parse("err/expr.btempl", src)?
+        false
+    } catch {
+        ParseError { path, message, span } => {
+            path == "err/expr.btempl"
+                && message.len() > 0
+                && span.start.line == 2
+                && span.start.col == 6
+        }
+    }
+    assert ok
+}
+
+test "error: unclosed templ body reports accurate path and line/col" {
+    let src = "templ Unclosed() {\n    <div>hi</div>\n"
+    let ok = try {
+        parse("err/body.btempl", src)?
+        false
+    } catch {
+        ParseError { path, message, span } => {
+            path == "err/body.btempl"
+                && message.contains("unclosed block")
+                && span.start.line == 3
+                && span.start.col == 1
+        }
+    }
+    assert ok
+}
+
+test "error: invalid templ signature missing '(' reports accurate path and line/col" {
+    let src = "namespace demo\n\ntempl MissingParen {\n    <div></div>\n}\n"
+    let ok = try {
+        parse("err/sig.btempl", src)?
+        false
+    } catch {
+        ParseError { path, message, span } => {
+            path == "err/sig.btempl"
+                && message.contains("expected '('")
+                && span.start.line == 3
+                && span.start.col == 20
+        }
+    }
+    assert ok
+}

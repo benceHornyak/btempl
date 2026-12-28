@@ -1,0 +1,770 @@
+namespace btempl_cli.lexer
+
+// ============================================================================
+// 1. Position tracking, empty input, \n, \r\n, ASCII & UTF-8, cursor helpers
+// ============================================================================
+
+test "lexer position tracking on empty input" {
+    let l = Lexer.new("")
+    assert l.eof()
+    assert l.pos().offset == 0
+    assert l.pos().line == 1
+    assert l.pos().col == 1
+    assert l.peek() == 0
+    assert l.peek_at(0) == 0
+    assert l.peek_at(5) == 0
+    assert l.advance() == 0
+    assert l.pos().offset == 0
+    assert l.pos().line == 1
+    assert l.pos().col == 1
+    assert !l.starts_with("a")
+    assert l.starts_with("")
+    assert l.starts_with_ci("")
+
+    let toks = tokenize("")?
+    assert toks.len() == 1
+    assert toks[0].kind == .Eof
+    assert toks[0].text == ""
+    assert toks[0].span.start.offset == 0
+    assert toks[0].span.start.line == 1
+    assert toks[0].span.start.col == 1
+    assert toks[0].span.end == toks[0].span.start
+}
+
+test "lexer position tracking across multiple lines with LF" {
+    let l = Lexer.new("ab\ncd\n\ne")
+    assert l.pos() == btempl_cli.ast.Position { offset: 0, line: 1, col: 1 }
+
+    assert l.advance() == 'a'
+    assert l.pos() == btempl_cli.ast.Position { offset: 1, line: 1, col: 2 }
+
+    assert l.advance() == 'b'
+    assert l.pos() == btempl_cli.ast.Position { offset: 2, line: 1, col: 3 }
+
+    assert l.advance() == '\n'
+    assert l.pos() == btempl_cli.ast.Position { offset: 3, line: 2, col: 1 }
+
+    l.advance_n(2)
+    assert l.pos() == btempl_cli.ast.Position { offset: 5, line: 2, col: 3 }
+
+    assert l.advance() == '\n'
+    assert l.pos() == btempl_cli.ast.Position { offset: 6, line: 3, col: 1 }
+
+    assert l.advance() == '\n'
+    assert l.pos() == btempl_cli.ast.Position { offset: 7, line: 4, col: 1 }
+
+    assert l.advance() == 'e'
+    assert l.pos() == btempl_cli.ast.Position { offset: 8, line: 4, col: 2 }
+    assert l.eof()
+
+    // advance_n past EOF stops cleanly without corrupting position
+    l.advance_n(10)
+    assert l.pos() == btempl_cli.ast.Position { offset: 8, line: 4, col: 2 }
+}
+
+test "lexer position tracking with CRLF line endings" {
+    let l = Lexer.new("a\r\nb\r\nc")
+    assert l.advance() == 'a'
+    assert l.pos() == btempl_cli.ast.Position { offset: 1, line: 1, col: 2 }
+
+    assert l.advance() == '\r'
+    assert l.pos() == btempl_cli.ast.Position { offset: 2, line: 1, col: 3 }
+
+    assert l.advance() == '\n'
+    assert l.pos() == btempl_cli.ast.Position { offset: 3, line: 2, col: 1 }
+
+    assert l.advance() == 'b'
+    assert l.pos() == btempl_cli.ast.Position { offset: 4, line: 2, col: 2 }
+
+    l.skip_ws()
+    assert l.pos() == btempl_cli.ast.Position { offset: 6, line: 3, col: 1 }
+    assert l.peek() == 'c'
+
+    // tokenize skips \r as horizontal whitespace and emits Newline for \n
+    let toks = tokenize("foo\r\nbar\r\n")?
+    assert toks.len() == 5
+    assert toks[0].kind == .Ident
+    assert toks[0].text == "foo"
+    assert toks[0].span.start == btempl_cli.ast.Position { offset: 0, line: 1, col: 1 }
+    assert toks[0].span.end == btempl_cli.ast.Position { offset: 3, line: 1, col: 4 }
+
+    assert toks[1].kind == .Newline
+    assert toks[1].span.start == btempl_cli.ast.Position { offset: 4, line: 1, col: 5 }
+    assert toks[1].span.end == btempl_cli.ast.Position { offset: 5, line: 2, col: 1 }
+
+    assert toks[2].kind == .Ident
+    assert toks[2].text == "bar"
+    assert toks[2].span.start == btempl_cli.ast.Position { offset: 5, line: 2, col: 1 }
+    assert toks[2].span.end == btempl_cli.ast.Position { offset: 8, line: 2, col: 4 }
+
+    assert toks[3].kind == .Newline
+    assert toks[3].span.start == btempl_cli.ast.Position { offset: 9, line: 2, col: 5 }
+    assert toks[3].span.end == btempl_cli.ast.Position { offset: 10, line: 3, col: 1 }
+
+    assert toks[4].kind == .Eof
+    assert toks[4].span.start == btempl_cli.ast.Position { offset: 10, line: 3, col: 1 }
+}
+
+test "lexer position tracking with ASCII and multibyte UTF-8 characters" {
+    // "é" is 2 bytes, "日" is 3 bytes, "😀" is 4 bytes
+    let src = "aé\n日😀b"
+    let l = Lexer.new(src)
+    assert l.advance() == 'a'
+    assert l.pos() == btempl_cli.ast.Position { offset: 1, line: 1, col: 2 }
+
+    // Advance over 2-byte UTF-8 'é'
+    l.advance_n(2)
+    assert l.pos() == btempl_cli.ast.Position { offset: 3, line: 1, col: 4 }
+
+    assert l.advance() == '\n'
+    assert l.pos() == btempl_cli.ast.Position { offset: 4, line: 2, col: 1 }
+
+    // Tokenize keeps each multi-byte UTF-8 codepoint intact as a single Symbol token
+    let toks = tokenize(src)?
+    // Tokens: Ident("a"), Symbol("é"), Newline, Symbol("日"), Symbol("😀"), Ident("b"), Eof
+    assert toks.len() == 7
+
+    assert toks[0].kind == .Ident
+    assert toks[0].text == "a"
+    assert toks[0].span.start == btempl_cli.ast.Position { offset: 0, line: 1, col: 1 }
+    assert toks[0].span.end == btempl_cli.ast.Position { offset: 1, line: 1, col: 2 }
+
+    assert toks[1].kind == .Symbol
+    assert toks[1].text == "é"
+    assert toks[1].span.start == btempl_cli.ast.Position { offset: 1, line: 1, col: 2 }
+    assert toks[1].span.end == btempl_cli.ast.Position { offset: 3, line: 1, col: 4 }
+
+    assert toks[2].kind == .Newline
+    assert toks[2].span.start == btempl_cli.ast.Position { offset: 3, line: 1, col: 4 }
+    assert toks[2].span.end == btempl_cli.ast.Position { offset: 4, line: 2, col: 1 }
+
+    assert toks[3].kind == .Symbol
+    assert toks[3].text == "日"
+    assert toks[3].span.start == btempl_cli.ast.Position { offset: 4, line: 2, col: 1 }
+    assert toks[3].span.end == btempl_cli.ast.Position { offset: 7, line: 2, col: 4 }
+
+    assert toks[4].kind == .Symbol
+    assert toks[4].text == "😀"
+    assert toks[4].span.start == btempl_cli.ast.Position { offset: 7, line: 2, col: 4 }
+    assert toks[4].span.end == btempl_cli.ast.Position { offset: 11, line: 2, col: 8 }
+
+    assert toks[5].kind == .Ident
+    assert toks[5].text == "b"
+    assert toks[5].span.start == btempl_cli.ast.Position { offset: 11, line: 2, col: 8 }
+    assert toks[5].span.end == btempl_cli.ast.Position { offset: 12, line: 2, col: 9 }
+
+    assert toks[6].kind == .Eof
+}
+
+test "lexer starts_with, starts_with_ci, whitespace, and line comment helpers" {
+    let l = Lexer.new("  \t\r<!DocType html>\n// comment line\nnext")
+    l.skip_horiz_ws()
+    assert l.pos() == btempl_cli.ast.Position { offset: 4, line: 1, col: 5 }
+    assert l.starts_with("<!DocType")
+    assert !l.starts_with("<!doctype")
+    assert l.starts_with_ci("<!doctype")
+    assert l.starts_with_ci("<!DOCTYPE HTML>")
+    assert !l.starts_with_ci("<!doctype html> extra long string past eof")
+
+    l.advance_n(15)
+    assert l.peek() == '\n'
+    l.skip_ws()
+    assert l.pos() == btempl_cli.ast.Position { offset: 20, line: 2, col: 1 }
+
+    assert l.skip_blood_line_comment()
+    assert l.pos() == btempl_cli.ast.Position { offset: 36, line: 3, col: 1 }
+    assert !l.skip_blood_line_comment()
+    assert l.scan_ident() == "next"
+    assert l.eof()
+}
+
+// ============================================================================
+// 2. scan_ident, scan_qualified_ident, scan_html_name
+// ============================================================================
+
+test "scan_ident handles valid identifiers, underscores, digits, and non-ident starts" {
+    let l = Lexer.new("foo _bar_123 Baz9 42abc -dash")
+
+    assert l.scan_ident() == "foo"
+    l.skip_horiz_ws()
+    assert l.scan_ident() == "_bar_123"
+    l.skip_horiz_ws()
+    assert l.scan_ident() == "Baz9"
+    l.skip_horiz_ws()
+
+    // Starts with digit -> returns empty string without advancing
+    let pos_before_digit = l.pos()
+    assert l.scan_ident() == ""
+    assert l.pos() == pos_before_digit
+    l.advance_n(2)
+    assert l.scan_ident() == "abc"
+
+    l.skip_horiz_ws()
+    // Starts with '-' -> returns empty string without advancing
+    let pos_before_dash = l.pos()
+    assert l.scan_ident() == ""
+    assert l.pos() == pos_before_dash
+}
+
+test "scan_qualified_ident handles single, multi-segment, and boundary cases" {
+    let l1 = Lexer.new("web.Csrf")
+    assert l1.scan_qualified_ident() == "web.Csrf"
+    assert l1.eof()
+
+    let l2 = Lexer.new("std.sys.Clock")
+    assert l2.scan_qualified_ident() == "std.sys.Clock"
+    assert l2.eof()
+
+    let l3 = Lexer.new("SimpleIdent")
+    assert l3.scan_qualified_ident() == "SimpleIdent"
+    assert l3.eof()
+
+    // Stops before trailing dot or dot followed by non-ident (e.g. number or spread `...`)
+    let l4 = Lexer.new("pkg.Mod.123")
+    assert l4.scan_qualified_ident() == "pkg.Mod"
+    assert l4.peek() == '.'
+
+    let l5 = Lexer.new("items...")
+    assert l5.scan_qualified_ident() == "items"
+    assert l5.starts_with("...")
+
+    let l6 = Lexer.new("web.")
+    assert l6.scan_qualified_ident() == "web"
+    assert l6.peek() == '.'
+
+    // Leading dot is not a valid qualified ident
+    let l7 = Lexer.new(".leading")
+    assert l7.scan_qualified_ident() == ""
+    assert l7.pos().offset == 0
+}
+
+test "scan_html_name handles hyphens, colons, at-signs, dots, and stops at delimiters" {
+    let cases: Vec<str> = [
+        "hx-post",
+        "aria-label",
+        "xlink:href",
+        "@click",
+        "data-user-id",
+        "x-on:click.prevent",
+        "v-bind:class",
+        "my_custom-tag1",
+    ]
+    for name in cases {
+        let l = Lexer.new("${name}=\"val\"")
+        assert l.scan_html_name() == name
+        assert l.peek() == '='
+    }
+
+    // Stops at whitespace, '>', '/', '{'
+    let l = Lexer.new("hx-post=/api aria-label=\"ok\" @click={ fn }/>")
+    assert l.scan_html_name() == "hx-post"
+    assert l.peek() == '='
+    l.advance_n(6)
+    assert l.scan_html_name() == "aria-label"
+    assert l.peek() == '='
+    l.advance_n(6)
+    assert l.scan_html_name() == "@click"
+    assert l.peek() == '='
+}
+
+// ============================================================================
+// 3. scan_balanced
+// ============================================================================
+
+test "scan_balanced handles nested braces, parens, and brackets" {
+    let l1 = Lexer.new("{ a + { b + { c } } }rest")
+    assert l1.advance() == '{'
+    let inner1 = l1.scan_balanced('{', '}')?
+    assert inner1 == " a + { b + { c } } "
+    assert l1.scan_ident() == "rest"
+
+    let l2 = Lexer.new("(foo(bar(1, 2), (3)))after")
+    assert l2.advance() == '('
+    let inner2 = l2.scan_balanced('(', ')')?
+    assert inner2 == "foo(bar(1, 2), (3))"
+    assert l2.scan_ident() == "after"
+
+    let l3 = Lexer.new("[[1, 2], [3]]!")
+    assert l3.advance() == '['
+    let inner3 = l3.scan_balanced('[', ']')?
+    assert inner3 == "[1, 2], [3]"
+    assert l3.peek() == '!'
+}
+
+test "scan_balanced ignores delimiters in strings, escaped quotes, raw strings, triple strings, chars, and comments" {
+    // Strings containing braces
+    let l1 = Lexer.new("{\"{ not a close }\"}")
+    assert l1.advance() == '{'
+    assert l1.scan_balanced('{', '}')? == "\"{ not a close }\""
+    assert l1.eof()
+
+    // Escaped quotes inside strings
+    let l2 = Lexer.new("{\"a \\\"} b\"}")
+    assert l2.advance() == '{'
+    assert l2.scan_balanced('{', '}')? == "\"a \\\"} b\""
+    assert l2.eof()
+
+    // Raw strings containing closing brace
+    let l3 = Lexer.new("{r\"}\" + x}")
+    assert l3.advance() == '{'
+    assert l3.scan_balanced('{', '}')? == "r\"}\" + x"
+    assert l3.eof()
+
+    // Triple-quoted strings containing braces and quotes
+    let l4 = Lexer.new("{\"\"\" } \" } \"\"\"}")
+    assert l4.advance() == '{'
+    assert l4.scan_balanced('{', '}')? == "\"\"\" } \" } \"\"\""
+    assert l4.eof()
+
+    // Char literals containing braces and escaped quotes
+    let l5 = Lexer.new("{'}' == '\\'' && '\\}' == '}'}")
+    assert l5.advance() == '{'
+    assert l5.scan_balanced('{', '}')? == "'}' == '\\'' && '\\}' == '}'"
+    assert l5.eof()
+
+    // Line comments containing closing brace
+    let l6 = Lexer.new("{\n  // } not a close\n  value // another }\n}")
+    assert l6.advance() == '{'
+    assert l6.scan_balanced('{', '}')? == "\n  // } not a close\n  value // another }\n"
+    assert l6.eof()
+
+    // String interpolation with nested braces inside string
+    let l7 = Lexer.new("{\"hi $${ f({ 1 }) }\"}")
+    assert l7.advance() == '{'
+    assert l7.scan_balanced('{', '}')? == "\"hi $${ f({ 1 }) }\""
+    assert l7.eof()
+}
+
+test "scan_balanced fails with LexError on unclosed delimiter and unterminated literals" {
+    // Unclosed outer brace
+    let l1 = Lexer.new("{ a + { b }")
+    assert l1.advance() == '{'
+    let res1 = try l1.scan_balanced('{', '}')
+    assert res1.is_err()
+    let err1 = res1.err()
+    assert err1.is_some()
+    if err1 is .Some(e) {
+        assert e.message == "unclosed delimiter"
+        assert e.span.start.offset == 1
+        assert e.span.start.line == 1
+        assert e.span.start.col == 2
+        assert e.span.end.offset == 11
+    }
+
+    // Unclosed paren
+    let l2 = Lexer.new("(a + (b)")
+    assert l2.advance() == '('
+    let res2 = try l2.scan_balanced('(', ')')
+    assert res2.is_err()
+
+    // Unterminated string inside balanced block
+    let l3 = Lexer.new("{\"unterminated}")
+    assert l3.advance() == '{'
+    let res3 = try l3.scan_balanced('{', '}')
+    assert res3.is_err()
+    if res3.err() is .Some(e) {
+        assert e.message == "unterminated string literal"
+    }
+
+    // Unterminated raw string inside balanced block
+    let l4 = Lexer.new("{r\"unterminated}")
+    assert l4.advance() == '{'
+    let res4 = try l4.scan_balanced('{', '}')
+    assert res4.is_err()
+    if res4.err() is .Some(e) {
+        assert e.message == "unterminated raw string literal"
+    }
+
+    // Unterminated triple-quoted string inside balanced block
+    let l5 = Lexer.new("{\"\"\"unterminated}")
+    assert l5.advance() == '{'
+    let res5 = try l5.scan_balanced('{', '}')
+    assert res5.is_err()
+    if res5.err() is .Some(e) {
+        assert e.message == "unterminated triple-quoted string literal"
+    }
+
+    // Unterminated char literal inside balanced block
+    let l6 = Lexer.new("{'a\n}")
+    assert l6.advance() == '{'
+    let res6 = try l6.scan_balanced('{', '}')
+    assert res6.is_err()
+    if res6.err() is .Some(e) {
+        assert e.message == "unterminated character literal"
+    }
+}
+
+// ============================================================================
+// 4. scan_quoted_string
+// ============================================================================
+
+test "scan_quoted_string handles double quotes, single quotes, empty strings, and escapes" {
+    // Double-quoted normal string
+    let l1 = Lexer.new("\"hello world\"!")
+    assert l1.scan_quoted_string('"')? == "hello world"
+    assert l1.peek() == '!'
+
+    // Single-quoted normal string
+    let l2 = Lexer.new("'single quoted';")
+    assert l2.scan_quoted_string('\'')? == "single quoted"
+    assert l2.peek() == ';'
+
+    // Empty double-quoted and single-quoted strings
+    let l3 = Lexer.new("\"\"''")
+    assert l3.scan_quoted_string('"')? == ""
+    assert l3.scan_quoted_string('\'')? == ""
+    assert l3.eof()
+
+    // Escaped quotes and backslashes
+    let l4 = Lexer.new("\"say \\\"hi\\\" and \\\\ slash\"")
+    assert l4.scan_quoted_string('"')? == "say \\\"hi\\\" and \\\\ slash"
+    assert l4.eof()
+
+    let l5 = Lexer.new("'it\\'s ok'")
+    assert l5.scan_quoted_string('\'')? == "it\\'s ok"
+    assert l5.eof()
+
+    // Multiline string updates line/col accurately
+    let l6 = Lexer.new("\"line1\nline2\"x")
+    assert l6.scan_quoted_string('"')? == "line1\nline2"
+    assert l6.pos() == btempl_cli.ast.Position { offset: 13, line: 2, col: 7 }
+    assert l6.peek() == 'x'
+}
+
+test "scan_quoted_string fails on missing opening quote and unterminated string" {
+    // Missing opening quote
+    let l1 = Lexer.new("hello")
+    let res1 = try l1.scan_quoted_string('"')
+    assert res1.is_err()
+    if res1.err() is .Some(e) {
+        assert e.message == "expected opening quote"
+        assert e.span.start.offset == 0
+        assert e.span.end.offset == 0
+    }
+
+    // Wrong quote character
+    let l2 = Lexer.new("'hello'")
+    let res2 = try l2.scan_quoted_string('"')
+    assert res2.is_err()
+    if res2.err() is .Some(e) {
+        assert e.message == "expected opening quote"
+    }
+
+    // Unterminated double-quoted string
+    let l3 = Lexer.new("\"never ends")
+    let res3 = try l3.scan_quoted_string('"')
+    assert res3.is_err()
+    if res3.err() is .Some(e) {
+        assert e.message == "unterminated string literal"
+        assert e.span.start == btempl_cli.ast.Position { offset: 0, line: 1, col: 1 }
+        assert e.span.end == btempl_cli.ast.Position { offset: 11, line: 1, col: 12 }
+    }
+
+    // Unterminated string ending with escaped quote
+    let l4 = Lexer.new("\"escaped quote at end\\\"")
+    let res4 = try l4.scan_quoted_string('"')
+    assert res4.is_err()
+    if res4.err() is .Some(e) {
+        assert e.message == "unterminated string literal"
+    }
+}
+
+// ============================================================================
+// 5. tokenize on a complete .btempl file & all token kinds / errors
+// ============================================================================
+
+priv fn check_tok(toks: Vec<Token>, mut idx: u64, kind: TokenKind, text: str, line: u64, col: u64) {
+    let tok = toks[idx]
+    assert tok.kind == kind
+    assert tok.text == text
+    assert tok.span.start.line == line
+    assert tok.span.start.col == col
+    idx += 1
+}
+
+test "tokenize complete btempl file with exact token kinds, text, and spans" {
+    let src = "namespace app.views\n"
+    src.push("pub fn helper() -> u64 { 42 }\n")
+    src.push("pub templ Page(title: str, items: Vec<str>) needs { web.Csrf } fails { AppError } {\n")
+    src.push("  <!DOCTYPE html>\n")
+    src.push("  <!-- page body -->\n")
+    src.push("  let heading = title\n")
+    src.push("  <div class=\"card\" disabled?={ items.is_empty() } { attrs... }>\n")
+    src.push("    <h1>{ heading }</h1>\n")
+    src.push("    @raw(banner)\n")
+    src.push("    @ui.Badge(1)\n")
+    src.push("    if items.len() > 0 {\n")
+    src.push("      for item in items {\n")
+    src.push("        <br/>\n")
+    src.push("      }\n")
+    src.push("    }\n")
+    src.push("    match kind {\n")
+    src.push("      .A => { <span/> }\n")
+    src.push("    }\n")
+    src.push("  </div>\n")
+    src.push("}\n")
+
+    let toks = tokenize(src)?
+    let idx: u64 = 0
+
+    // Line 1: namespace app.views\n
+    check_tok(toks, mut idx, .Ident, "namespace", 1, 1)
+    check_tok(toks, mut idx, .Ident, "app", 1, 11)
+    check_tok(toks, mut idx, .Dot, ".", 1, 14)
+    check_tok(toks, mut idx, .Ident, "views", 1, 15)
+    check_tok(toks, mut idx, .Newline, "\n", 1, 20)
+
+    // Line 2: pub fn helper() -> u64 { 42 }\n
+    check_tok(toks, mut idx, .Ident, "pub", 2, 1)
+    check_tok(toks, mut idx, .Ident, "fn", 2, 5)
+    check_tok(toks, mut idx, .Ident, "helper", 2, 8)
+    check_tok(toks, mut idx, .LParen, "(", 2, 14)
+    check_tok(toks, mut idx, .RParen, ")", 2, 15)
+    check_tok(toks, mut idx, .Symbol, "-", 2, 17)
+    check_tok(toks, mut idx, .RAngle, ">", 2, 18)
+    check_tok(toks, mut idx, .Ident, "u64", 2, 20)
+    check_tok(toks, mut idx, .LBrace, "{", 2, 24)
+    check_tok(toks, mut idx, .IntLit, "42", 2, 26)
+    check_tok(toks, mut idx, .RBrace, "}", 2, 29)
+    check_tok(toks, mut idx, .Newline, "\n", 2, 30)
+
+    // Line 3: pub templ Page(title: str, items: Vec<str>) needs { web.Csrf } fails { AppError } {\n
+    check_tok(toks, mut idx, .Ident, "pub", 3, 1)
+    check_tok(toks, mut idx, .Ident, "templ", 3, 5)
+    check_tok(toks, mut idx, .Ident, "Page", 3, 11)
+    check_tok(toks, mut idx, .LParen, "(", 3, 15)
+    check_tok(toks, mut idx, .Ident, "title", 3, 16)
+    check_tok(toks, mut idx, .Colon, ":", 3, 21)
+    check_tok(toks, mut idx, .Ident, "str", 3, 23)
+    check_tok(toks, mut idx, .Comma, ",", 3, 26)
+    check_tok(toks, mut idx, .Ident, "items", 3, 28)
+    check_tok(toks, mut idx, .Colon, ":", 3, 33)
+    check_tok(toks, mut idx, .Ident, "Vec", 3, 35)
+    check_tok(toks, mut idx, .LAngle, "<", 3, 38)
+    check_tok(toks, mut idx, .Ident, "str", 3, 39)
+    check_tok(toks, mut idx, .RAngle, ">", 3, 42)
+    check_tok(toks, mut idx, .RParen, ")", 3, 43)
+    check_tok(toks, mut idx, .Ident, "needs", 3, 45)
+    check_tok(toks, mut idx, .LBrace, "{", 3, 51)
+    check_tok(toks, mut idx, .Ident, "web", 3, 53)
+    check_tok(toks, mut idx, .Dot, ".", 3, 56)
+    check_tok(toks, mut idx, .Ident, "Csrf", 3, 57)
+    check_tok(toks, mut idx, .RBrace, "}", 3, 62)
+    check_tok(toks, mut idx, .Ident, "fails", 3, 64)
+    check_tok(toks, mut idx, .LBrace, "{", 3, 70)
+    check_tok(toks, mut idx, .Ident, "AppError", 3, 72)
+    check_tok(toks, mut idx, .RBrace, "}", 3, 81)
+    check_tok(toks, mut idx, .LBrace, "{", 3, 83)
+    check_tok(toks, mut idx, .Newline, "\n", 3, 84)
+
+    // Line 4:   <!DOCTYPE html>\n
+    check_tok(toks, mut idx, .Doctype, "<!DOCTYPE html>", 4, 3)
+    check_tok(toks, mut idx, .Newline, "\n", 4, 18)
+
+    // Line 5:   <!-- page body -->\n
+    check_tok(toks, mut idx, .HtmlComment, "<!-- page body -->", 5, 3)
+    check_tok(toks, mut idx, .Newline, "\n", 5, 21)
+
+    // Line 6:   let heading = title\n
+    check_tok(toks, mut idx, .Ident, "let", 6, 3)
+    check_tok(toks, mut idx, .Ident, "heading", 6, 7)
+    check_tok(toks, mut idx, .Eq, "=", 6, 15)
+    check_tok(toks, mut idx, .Ident, "title", 6, 17)
+    check_tok(toks, mut idx, .Newline, "\n", 6, 22)
+
+    // Line 7:   <div class="card" disabled?={ items.is_empty() } { attrs... }>\n
+    check_tok(toks, mut idx, .LAngle, "<", 7, 3)
+    check_tok(toks, mut idx, .Ident, "div", 7, 4)
+    check_tok(toks, mut idx, .Ident, "class", 7, 8)
+    check_tok(toks, mut idx, .Eq, "=", 7, 13)
+    check_tok(toks, mut idx, .StringLit, "card", 7, 14)
+    check_tok(toks, mut idx, .Ident, "disabled", 7, 21)
+    check_tok(toks, mut idx, .QuestionEq, "?=", 7, 29)
+    check_tok(toks, mut idx, .LBrace, "{", 7, 31)
+    check_tok(toks, mut idx, .Ident, "items", 7, 33)
+    check_tok(toks, mut idx, .Dot, ".", 7, 38)
+    check_tok(toks, mut idx, .Ident, "is_empty", 7, 39)
+    check_tok(toks, mut idx, .LParen, "(", 7, 47)
+    check_tok(toks, mut idx, .RParen, ")", 7, 48)
+    check_tok(toks, mut idx, .RBrace, "}", 7, 50)
+    check_tok(toks, mut idx, .LBrace, "{", 7, 52)
+    check_tok(toks, mut idx, .Ident, "attrs", 7, 54)
+    check_tok(toks, mut idx, .DotDotDot, "...", 7, 59)
+    check_tok(toks, mut idx, .RBrace, "}", 7, 63)
+    check_tok(toks, mut idx, .RAngle, ">", 7, 64)
+    check_tok(toks, mut idx, .Newline, "\n", 7, 65)
+
+    // Line 8:     <h1>{ heading }</h1>\n
+    check_tok(toks, mut idx, .LAngle, "<", 8, 5)
+    check_tok(toks, mut idx, .Ident, "h1", 8, 6)
+    check_tok(toks, mut idx, .RAngle, ">", 8, 8)
+    check_tok(toks, mut idx, .LBrace, "{", 8, 9)
+    check_tok(toks, mut idx, .Ident, "heading", 8, 11)
+    check_tok(toks, mut idx, .RBrace, "}", 8, 19)
+    check_tok(toks, mut idx, .LAngleSlash, "</", 8, 20)
+    check_tok(toks, mut idx, .Ident, "h1", 8, 22)
+    check_tok(toks, mut idx, .RAngle, ">", 8, 24)
+    check_tok(toks, mut idx, .Newline, "\n", 8, 25)
+
+    // Line 9:     @raw(banner)\n
+    check_tok(toks, mut idx, .At, "@", 9, 5)
+    check_tok(toks, mut idx, .Ident, "raw", 9, 6)
+    check_tok(toks, mut idx, .LParen, "(", 9, 9)
+    check_tok(toks, mut idx, .Ident, "banner", 9, 10)
+    check_tok(toks, mut idx, .RParen, ")", 9, 16)
+    check_tok(toks, mut idx, .Newline, "\n", 9, 17)
+
+    // Line 10:     @ui.Badge(1)\n
+    check_tok(toks, mut idx, .At, "@", 10, 5)
+    check_tok(toks, mut idx, .Ident, "ui", 10, 6)
+    check_tok(toks, mut idx, .Dot, ".", 10, 8)
+    check_tok(toks, mut idx, .Ident, "Badge", 10, 9)
+    check_tok(toks, mut idx, .LParen, "(", 10, 14)
+    check_tok(toks, mut idx, .IntLit, "1", 10, 15)
+    check_tok(toks, mut idx, .RParen, ")", 10, 16)
+    check_tok(toks, mut idx, .Newline, "\n", 10, 17)
+
+    // Line 11:     if items.len() > 0 {\n
+    check_tok(toks, mut idx, .Ident, "if", 11, 5)
+    check_tok(toks, mut idx, .Ident, "items", 11, 8)
+    check_tok(toks, mut idx, .Dot, ".", 11, 13)
+    check_tok(toks, mut idx, .Ident, "len", 11, 14)
+    check_tok(toks, mut idx, .LParen, "(", 11, 17)
+    check_tok(toks, mut idx, .RParen, ")", 11, 18)
+    check_tok(toks, mut idx, .RAngle, ">", 11, 20)
+    check_tok(toks, mut idx, .IntLit, "0", 11, 22)
+    check_tok(toks, mut idx, .LBrace, "{", 11, 24)
+    check_tok(toks, mut idx, .Newline, "\n", 11, 25)
+
+    // Line 12:       for item in items {\n
+    check_tok(toks, mut idx, .Ident, "for", 12, 7)
+    check_tok(toks, mut idx, .Ident, "item", 12, 11)
+    check_tok(toks, mut idx, .Ident, "in", 12, 16)
+    check_tok(toks, mut idx, .Ident, "items", 12, 19)
+    check_tok(toks, mut idx, .LBrace, "{", 12, 25)
+    check_tok(toks, mut idx, .Newline, "\n", 12, 26)
+
+    // Line 13:         <br/>\n
+    check_tok(toks, mut idx, .LAngle, "<", 13, 9)
+    check_tok(toks, mut idx, .Ident, "br", 13, 10)
+    check_tok(toks, mut idx, .SlashRAngle, "/>", 13, 12)
+    check_tok(toks, mut idx, .Newline, "\n", 13, 14)
+
+    // Line 14:       }\n
+    check_tok(toks, mut idx, .RBrace, "}", 14, 7)
+    check_tok(toks, mut idx, .Newline, "\n", 14, 8)
+
+    // Line 15:     }\n
+    check_tok(toks, mut idx, .RBrace, "}", 15, 5)
+    check_tok(toks, mut idx, .Newline, "\n", 15, 6)
+
+    // Line 16:     match kind {\n
+    check_tok(toks, mut idx, .Ident, "match", 16, 5)
+    check_tok(toks, mut idx, .Ident, "kind", 16, 11)
+    check_tok(toks, mut idx, .LBrace, "{", 16, 16)
+    check_tok(toks, mut idx, .Newline, "\n", 16, 17)
+
+    // Line 17:       .A => { <span/> }\n
+    check_tok(toks, mut idx, .Dot, ".", 17, 7)
+    check_tok(toks, mut idx, .Ident, "A", 17, 8)
+    check_tok(toks, mut idx, .FatArrow, "=>", 17, 10)
+    check_tok(toks, mut idx, .LBrace, "{", 17, 13)
+    check_tok(toks, mut idx, .LAngle, "<", 17, 15)
+    check_tok(toks, mut idx, .Ident, "span", 17, 16)
+    check_tok(toks, mut idx, .SlashRAngle, "/>", 17, 20)
+    check_tok(toks, mut idx, .RBrace, "}", 17, 23)
+    check_tok(toks, mut idx, .Newline, "\n", 17, 24)
+
+    // Line 18:     }\n
+    check_tok(toks, mut idx, .RBrace, "}", 18, 5)
+    check_tok(toks, mut idx, .Newline, "\n", 18, 6)
+
+    // Line 19:   </div>\n
+    check_tok(toks, mut idx, .LAngleSlash, "</", 19, 3)
+    check_tok(toks, mut idx, .Ident, "div", 19, 5)
+    check_tok(toks, mut idx, .RAngle, ">", 19, 8)
+    check_tok(toks, mut idx, .Newline, "\n", 19, 9)
+
+    // Line 20: }\n
+    check_tok(toks, mut idx, .RBrace, "}", 20, 1)
+    check_tok(toks, mut idx, .Newline, "\n", 20, 2)
+
+    // EOF at line 21, col 1
+    check_tok(toks, mut idx, .Eof, "", 21, 1)
+    assert idx == toks.len()
+}
+
+test "tokenize covers brackets, case-insensitive doctype, and lex errors" {
+    let toks = tokenize("[0, 1] <!doctype html>")?
+    assert toks[0].kind == .LBracket
+    assert toks[1].kind == .IntLit
+    assert toks[1].text == "0"
+    assert toks[2].kind == .Comma
+    assert toks[3].kind == .IntLit
+    assert toks[3].text == "1"
+    assert toks[4].kind == .RBracket
+    assert toks[5].kind == .Doctype
+    assert toks[5].text == "<!doctype html>"
+    assert toks[6].kind == .Eof
+
+    // Unterminated HTML comment
+    let r1 = try tokenize("<!-- unclosed comment")
+    assert r1.is_err()
+    if r1.err() is .Some(e) {
+        assert e.message == "unterminated HTML comment"
+    }
+
+    // Unterminated DOCTYPE
+    let r2 = try tokenize("<!DOCTYPE html")
+    assert r2.is_err()
+    if r2.err() is .Some(e) {
+        assert e.message == "unterminated DOCTYPE declaration"
+    }
+
+    // Unterminated string literal
+    let r3 = try tokenize("<div class=\"oops>")
+    assert r3.is_err()
+    if r3.err() is .Some(e) {
+        assert e.message == "unterminated string literal"
+    }
+}
+
+// ============================================================================
+// 6. Edge cases: `templ` inside Blood comments, HTML comments, or strings
+// ============================================================================
+
+test "templ word inside Blood comments, HTML comments, or strings does not emit Ident templ" {
+    let src = "// pub templ FakeInLineComment() {}\n"
+    src.push("let s1 = \"pub templ FakeInDoubleString() {}\"\n")
+    src.push("let s2 = 'templ FakeInSingleString() {}'\n")
+    src.push("<!-- templ FakeInHtmlComment() {} -->\n")
+
+    let toks = tokenize(src)?
+    let saw_line_comment = false
+    let saw_double_string = false
+    let saw_single_string = false
+    let saw_html_comment = false
+
+    for tok in toks {
+        // Must NEVER be tokenized as an Ident("templ")
+        assert !(tok.kind == .Ident && tok.text == "templ")
+
+        if tok.kind == .LineComment && tok.text.contains("templ") {
+            saw_line_comment = true
+        }
+        if tok.kind == .StringLit && tok.text == "pub templ FakeInDoubleString() {}" {
+            saw_double_string = true
+        }
+        if tok.kind == .StringLit && tok.text == "templ FakeInSingleString() {}" {
+            saw_single_string = true
+        }
+        if tok.kind == .HtmlComment && tok.text.contains("templ") {
+            saw_html_comment = true
+        }
+    }
+
+    assert saw_line_comment
+    assert saw_double_string
+    assert saw_single_string
+    assert saw_html_comment
+}

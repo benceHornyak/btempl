@@ -1,0 +1,350 @@
+namespace btempl_cli.ast
+
+priv fn make_templ(move body: Vec<BodyNode>) -> TemplDecl {
+    let s = Span.empty()
+    TemplDecl {
+        is_pub: true,
+        name: "Test",
+        name_span: s,
+        params: [],
+        needs_clauses: [],
+        fails_clauses: [],
+        body: move body,
+        span: s,
+    }
+}
+
+priv fn make_element(tag: str, move children: Vec<BodyNode>) -> BodyNode {
+    let s = Span.empty()
+    BodyNode.Element {
+        tag: tag.clone(),
+        tag_span: s,
+        attrs: [],
+        children: move children,
+        self_closing: false,
+        is_void: is_void_element(tag),
+        span: s,
+    }
+}
+
+priv fn make_component_call(name: str, move children: Vec<BodyNode>, has_block: bool) -> BodyNode {
+    let s = Span.empty()
+    BodyNode.ComponentCall {
+        name: name.clone(),
+        name_span: s,
+        args: "",
+        args_span: s,
+        children: move children,
+        has_block,
+        span: s,
+    }
+}
+
+priv fn make_if(
+    move then_body: Vec<BodyNode>,
+    move else_ifs: Vec<ElseIfBranch>,
+    move else_body: Vec<BodyNode>,
+    has_else: bool,
+) -> BodyNode {
+    let s = Span.empty()
+    BodyNode.IfStmt {
+        cond: "cond",
+        cond_span: s,
+        then_body: move then_body,
+        else_ifs: move else_ifs,
+        else_body: move else_body,
+        has_else,
+        span: s,
+    }
+}
+
+priv fn make_for(move body: Vec<BodyNode>) -> BodyNode {
+    let s = Span.empty()
+    BodyNode.ForStmt {
+        binding: "item",
+        iter_expr: "items",
+        header_span: s,
+        body: move body,
+        span: s,
+    }
+}
+
+priv fn make_match(move arms: Vec<MatchArm>) -> BodyNode {
+    let s = Span.empty()
+    BodyNode.MatchStmt {
+        expr: "val",
+        expr_span: s,
+        arms: move arms,
+        span: s,
+    }
+}
+
+test "is_void_element recognizes all 14 HTML5 void elements in lowercase, uppercase, and mixed case" {
+    let lower_voids: Vec<str> = [
+        "area", "base", "br", "col", "embed", "hr", "img",
+        "input", "link", "meta", "param", "source", "track", "wbr",
+    ]
+    for tag in lower_voids {
+        assert is_void_element(tag)
+    }
+
+    let upper_voids: Vec<str> = [
+        "AREA", "BASE", "BR", "COL", "EMBED", "HR", "IMG",
+        "INPUT", "LINK", "META", "PARAM", "SOURCE", "TRACK", "WBR",
+    ]
+    for tag in upper_voids {
+        assert is_void_element(tag)
+    }
+
+    let mixed_voids: Vec<str> = [
+        "Area", "BaSe", "Br", "CoL", "EmBeD", "Hr", "ImG",
+        "InPuT", "LiNk", "MeTa", "PaRaM", "SoUrCe", "TrAcK", "WbR",
+    ]
+    for tag in mixed_voids {
+        assert is_void_element(tag)
+    }
+}
+
+test "is_void_element rejects non-void elements" {
+    let non_voids: Vec<str> = [
+        "div", "DIV", "span", "Span", "script", "SCRIPT",
+        "p", "P", "section", "Section", "svg", "SVG",
+        "a", "button", "textarea", "iframe", "",
+    ]
+    for tag in non_voids {
+        assert !is_void_element(tag)
+    }
+}
+
+test "is_raw_text_element recognizes script and style case-insensitively" {
+    assert is_raw_text_element("script")
+    assert is_raw_text_element("SCRIPT")
+    assert is_raw_text_element("ScRiPt")
+    assert is_raw_text_element("style")
+    assert is_raw_text_element("Style")
+    assert is_raw_text_element("STYLE")
+}
+
+test "is_raw_text_element rejects non-raw-text elements" {
+    assert !is_raw_text_element("div")
+    assert !is_raw_text_element("DIV")
+    assert !is_raw_text_element("pre")
+    assert !is_raw_text_element("PRE")
+    assert !is_raw_text_element("code")
+    assert !is_raw_text_element("Code")
+    assert !is_raw_text_element("textarea")
+    assert !is_raw_text_element("")
+}
+
+test "is_url_attribute recognizes URL-bearing attributes case-insensitively" {
+    let url_attrs: Vec<str> = [
+        "href", "HREF", "Href",
+        "src", "SRC", "Src",
+        "action", "ACTION", "Action",
+        "formaction", "FORMACTION", "FormAction",
+        "cite", "CITE", "Cite",
+        "poster", "POSTER", "Poster",
+        "data", "DATA", "Data",
+        "xlink:href", "XLINK:HREF", "Xlink:Href",
+    ]
+    for attr in url_attrs {
+        assert is_url_attribute(attr)
+    }
+}
+
+test "is_url_attribute rejects non-URL attributes" {
+    let non_url_attrs: Vec<str> = [
+        "class", "CLASS", "id", "ID", "hx-get", "HX-GET",
+        "title", "Title", "alt", "name", "type", "data-href", "",
+    ]
+    for attr in non_url_attrs {
+        assert !is_url_attribute(attr)
+    }
+}
+
+test "ascii_lower converts ASCII uppercase and preserves symbols, digits, and empty string" {
+    assert ascii_lower("") == ""
+    assert ascii_lower("HELLO") == "hello"
+    assert ascii_lower("ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "abcdefghijklmnopqrstuvwxyz"
+    assert ascii_lower("abcdefghijklmnopqrstuvwxyz") == "abcdefghijklmnopqrstuvwxyz"
+    assert ascii_lower("HeLLo WoRLd") == "hello world"
+    assert ascii_lower("Xlink:Href-123_456!@#$%^&*()") == "xlink:href-123_456!@#$%^&*()"
+    assert ascii_lower("0123456789") == "0123456789"
+    assert ascii_lower("@A[Z`a{z") == "@a[z`a{z"
+}
+
+test "templ_uses_children returns false when no children slot is present" {
+    let s = Span.empty()
+
+    let empty_decl = make_templ([])
+    assert !templ_uses_children(empty_decl)
+
+    let leaf_nodes: Vec<BodyNode> = [
+        BodyNode.Doctype { value: "html", span: s },
+        BodyNode.Comment { text: "comment", span: s },
+        BodyNode.Text { value: "hello", span: s },
+        BodyNode.Expr { code: "title", span: s },
+        BodyNode.RawExpr { code: "raw_html", span: s },
+        BodyNode.LetStmt { code: "let x = 1", span: s },
+    ]
+    let el = make_element("div", move leaf_nodes)
+    let comp = make_component_call("Card", [BodyNode.Text { value: "inner", span: s }], true)
+    let ei = ElseIfBranch {
+        cond: "other",
+        cond_span: s,
+        body: [BodyNode.Text { value: "ei", span: s }],
+        span: s,
+    }
+    let if_node = make_if(
+        [BodyNode.Text { value: "then", span: s }],
+        [move ei],
+        [BodyNode.Text { value: "else", span: s }],
+        true,
+    )
+    let for_node = make_for([BodyNode.Text { value: "loop", span: s }])
+    let arm = MatchArm {
+        pattern: "_",
+        pattern_span: s,
+        body: [BodyNode.Text { value: "arm", span: s }],
+        span: s,
+    }
+    let match_node = make_match([move arm])
+
+    let decl = make_templ([
+        move el,
+        move comp,
+        move if_node,
+        move for_node,
+        move match_node,
+    ])
+    assert !templ_uses_children(decl)
+}
+
+test "templ_uses_children returns true when children slot is directly in body" {
+    let s = Span.empty()
+    let decl = make_templ([
+        BodyNode.Text { value: "before", span: s },
+        BodyNode.ChildrenSlot { span: s },
+        BodyNode.Text { value: "after", span: s },
+    ])
+    assert templ_uses_children(decl)
+}
+
+test "templ_uses_children detects children slot deeply nested through Element -> IfStmt(then) -> ForStmt -> MatchStmt -> ComponentCall" {
+    let s = Span.empty()
+    let comp = make_component_call("Wrapper", [BodyNode.ChildrenSlot { span: s }], true)
+    let arm_empty = MatchArm {
+        pattern: ".None",
+        pattern_span: s,
+        body: [BodyNode.Text { value: "none", span: s }],
+        span: s,
+    }
+    let arm_hit = MatchArm {
+        pattern: ".Some(v)",
+        pattern_span: s,
+        body: [move comp],
+        span: s,
+    }
+    let match_node = make_match([move arm_empty, move arm_hit])
+    let for_node = make_for([move match_node])
+    let if_node = make_if([move for_node], [], [], false)
+    let el = make_element("section", [move if_node])
+    let decl = make_templ([move el])
+    assert templ_uses_children(decl)
+}
+
+test "templ_uses_children detects children slot deeply nested through Element -> IfStmt(else_if) -> ForStmt -> MatchStmt -> ComponentCall" {
+    let s = Span.empty()
+    let comp = make_component_call("Panel", [BodyNode.ChildrenSlot { span: s }], true)
+    let arm = MatchArm {
+        pattern: "1",
+        pattern_span: s,
+        body: [move comp],
+        span: s,
+    }
+    let match_node = make_match([move arm])
+    let for_node = make_for([move match_node])
+    let ei_miss = ElseIfBranch {
+        cond: "a",
+        cond_span: s,
+        body: [BodyNode.Text { value: "miss", span: s }],
+        span: s,
+    }
+    let ei_hit = ElseIfBranch {
+        cond: "b",
+        cond_span: s,
+        body: [move for_node],
+        span: s,
+    }
+    let if_node = make_if(
+        [BodyNode.Text { value: "then", span: s }],
+        [move ei_miss, move ei_hit],
+        [BodyNode.Text { value: "else", span: s }],
+        true,
+    )
+    let el = make_element("main", [move if_node])
+    let decl = make_templ([move el])
+    assert templ_uses_children(decl)
+}
+
+test "templ_uses_children detects children slot deeply nested through Element -> IfStmt(else) -> ForStmt -> MatchStmt -> ComponentCall" {
+    let s = Span.empty()
+    let comp = make_component_call("Layout", [BodyNode.ChildrenSlot { span: s }], true)
+    let arm = MatchArm {
+        pattern: "_",
+        pattern_span: s,
+        body: [move comp],
+        span: s,
+    }
+    let match_node = make_match([move arm])
+    let for_node = make_for([move match_node])
+    let ei = ElseIfBranch {
+        cond: "a",
+        cond_span: s,
+        body: [BodyNode.Text { value: "ei", span: s }],
+        span: s,
+    }
+    let if_node = make_if(
+        [BodyNode.Text { value: "then", span: s }],
+        [move ei],
+        [move for_node],
+        true,
+    )
+    let el = make_element("article", [move if_node])
+    let decl = make_templ([move el])
+    assert templ_uses_children(decl)
+}
+
+test "Position, Span.new, and Span.empty equality and formatting" {
+    let default_pos = Position {}
+    let explicit_pos = Position { offset: 0, line: 1, col: 1 }
+    assert default_pos == explicit_pos
+
+    let end_pos = Position { offset: 12, line: 2, col: 5 }
+    assert default_pos != end_pos
+
+    let empty = Span.empty()
+    assert empty.start == default_pos
+    assert empty.end == default_pos
+    assert empty == Span.new(default_pos, explicit_pos)
+
+    let span = Span.new(default_pos, end_pos)
+    assert span.start == default_pos
+    assert span.end == end_pos
+    assert span != empty
+    assert span == Span { start: explicit_pos, end: Position { offset: 12, line: 2, col: 5 } }
+
+    let pos_str = std.text.show(end_pos)
+    assert pos_str.contains("Position")
+    assert pos_str.contains("12")
+    assert pos_str.contains("2")
+    assert pos_str.contains("5")
+
+    let span_str = std.text.show(span)
+    assert span_str.contains("Span")
+    assert span_str.contains("start")
+    assert span_str.contains("end")
+    assert span_str.contains("12")
+
+    assert std.text.show(empty) == std.text.show(Span.new(Position {}, Position {}))
+}

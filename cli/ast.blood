@@ -1,0 +1,260 @@
+/// Abstract Syntax Tree for `.btempl` templates: source spans, top-level Blood passthrough,
+/// `templ` declarations with `needs { ... }` and `fails { ... }` clauses, HTML5/void elements,
+/// boolean/spread/interpolated attributes, `{ expr }`, `@raw(expr)`, `@Component()`, `{ children... }`,
+/// and interleaved Blood `if`/`for`/`match`/`let` control flow.
+namespace btempl_cli.ast
+
+/// 1-indexed line/column and 0-indexed byte offset in a `.btempl` source file.
+@derive(Copy, std.Eq, std.Show)
+pub struct Position {
+    pub offset: u64 = 0,
+    pub line: u64 = 1,
+    pub col: u64 = 1,
+}
+
+/// Half-open source range `[start, end)` in a `.btempl` file.
+@derive(Copy, std.Eq, std.Show)
+pub struct Span {
+    pub start: Position,
+    pub end: Position,
+}
+
+pub fn Span.new(start: Position, end: Position) -> Span {
+    Span { start, end }
+}
+
+pub fn Span.empty() -> Span {
+    let p = Position {}
+    Span { start: p, end: p }
+}
+
+/// Root AST node for a `.btempl` file.
+@derive(std.Eq, std.Show)
+pub struct File {
+    pub path: str,
+    pub items: Vec<TopItem>,
+    pub span: Span,
+}
+
+/// Top-level item in a `.btempl` file: either Blood passthrough code or a `templ` declaration.
+@derive(std.Eq, std.Show)
+pub enum TopItem {
+    Blood { code: str, span: Span },
+    Templ { decl: TemplDecl },
+}
+
+/// A single parameter in a `templ` signature, e.g. `title: str` or `mut items: Vec<Item>`.
+@derive(std.Eq, std.Show)
+pub struct Param {
+    pub mode: str,   // "", "mut", or "move"
+    pub name: str,
+    pub ty: str,
+    pub span: Span,
+}
+
+/// A `templ Name(params...) [needs { ... }] [fails { ... }] { body... }` declaration.
+@derive(std.Eq, std.Show)
+pub struct TemplDecl {
+    pub is_pub: bool,
+    pub name: str,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub needs_clauses: Vec<str>,
+    pub fails_clauses: Vec<str>,
+    pub body: Vec<BodyNode>,
+    pub span: Span,
+}
+
+/// Classification of an HTML attribute on an element.
+@derive(Copy, std.Eq, std.Show)
+pub enum AttrKind {
+    Static,   // name="value"
+    Expr,     // name={ expr }
+    Mixed,    // name="prefix { expr } suffix"
+    Bool,     // disabled
+    CondBool, // checked?={ cond }
+    Spread,   // { attrs... }
+}
+
+/// One segment of a mixed interpolated attribute value (`"btn { cls }"`).
+@derive(std.Eq, std.Show)
+pub struct AttrPart {
+    pub is_expr: bool,
+    pub value: str,
+    pub span: Span,
+}
+
+/// An HTML attribute or spread attribute on an element.
+@derive(std.Eq, std.Show)
+pub struct Attribute {
+    pub kind: AttrKind,
+    pub name: str,
+    pub value: str,
+    pub parts: Vec<AttrPart>,
+    pub span: Span,
+}
+
+/// An `else if cond { body }` branch in an `IfStmt`.
+@derive(std.Eq, std.Show)
+pub struct ElseIfBranch {
+    pub cond: str,
+    pub cond_span: Span,
+    pub body: Vec<BodyNode>,
+    pub span: Span,
+}
+
+/// A `pattern => { body }` arm in a `MatchStmt`.
+@derive(std.Eq, std.Show)
+pub struct MatchArm {
+    pub pattern: str,
+    pub pattern_span: Span,
+    pub body: Vec<BodyNode>,
+    pub span: Span,
+}
+
+/// A node inside a `templ` body or nested control-flow block.
+@derive(std.Eq, std.Show)
+pub enum BodyNode {
+    Doctype {
+        value: str,
+        span: Span,
+    },
+    Comment {
+        text: str,
+        span: Span,
+    },
+    Text {
+        value: str,
+        span: Span,
+    },
+    Expr {
+        code: str,
+        span: Span,
+    },
+    RawExpr {
+        code: str,
+        span: Span,
+    },
+    ChildrenSlot {
+        span: Span,
+    },
+    ComponentCall {
+        name: str,
+        name_span: Span,
+        args: str,
+        args_span: Span,
+        children: Vec<BodyNode>,
+        has_block: bool,
+        span: Span,
+    },
+    Element {
+        tag: str,
+        tag_span: Span,
+        attrs: Vec<Attribute>,
+        children: Vec<BodyNode>,
+        self_closing: bool,
+        is_void: bool,
+        span: Span,
+    },
+    IfStmt {
+        cond: str,
+        cond_span: Span,
+        then_body: Vec<BodyNode>,
+        else_ifs: Vec<ElseIfBranch>,
+        else_body: Vec<BodyNode>,
+        has_else: bool,
+        span: Span,
+    },
+    ForStmt {
+        binding: str,
+        iter_expr: str,
+        header_span: Span,
+        body: Vec<BodyNode>,
+        span: Span,
+    },
+    MatchStmt {
+        expr: str,
+        expr_span: Span,
+        arms: Vec<MatchArm>,
+        span: Span,
+    },
+    LetStmt {
+        code: str,
+        span: Span,
+    },
+}
+
+/// Returns whether `tag` (ASCII case-insensitive) is an HTML5 void element (no closing tag).
+pub fn is_void_element(tag: str) -> bool {
+    let lower = ascii_lower(tag)
+    match lower {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input"
+        | "link" | "meta" | "param" | "source" | "track" | "wbr" => true,
+        _ => false,
+    }
+}
+
+/// Returns whether `tag` is a raw-text HTML element (`<script>` or `<style>`).
+pub fn is_raw_text_element(tag: str) -> bool {
+    let lower = ascii_lower(tag)
+    lower == "script" || lower == "style"
+}
+
+/// Returns whether `attr_name` is a URL-bearing HTML attribute requiring URL sanitization.
+pub fn is_url_attribute(attr_name: str) -> bool {
+    let lower = ascii_lower(attr_name)
+    match lower {
+        "href" | "src" | "action" | "formaction" | "cite" | "poster" | "data" | "xlink:href" => true,
+        _ => false,
+    }
+}
+
+/// Returns whether `decl` contains any `{ children... }` layout slot anywhere in its body.
+pub fn templ_uses_children(decl: TemplDecl) -> bool {
+    nodes_use_children(decl.body)
+}
+
+priv fn nodes_use_children(nodes: Vec<BodyNode>) -> bool {
+    for n in nodes {
+        match n {
+            .ChildrenSlot { .. } => return true,
+            .Element { children, .. } => {
+                if nodes_use_children(children) { return true }
+            }
+            .ComponentCall { children, .. } => {
+                if nodes_use_children(children) { return true }
+            }
+            .IfStmt { then_body, else_ifs, else_body, .. } => {
+                if nodes_use_children(then_body) { return true }
+                for ei in else_ifs {
+                    if nodes_use_children(ei.body) { return true }
+                }
+                if nodes_use_children(else_body) { return true }
+            }
+            .ForStmt { body, .. } => {
+                if nodes_use_children(body) { return true }
+            }
+            .MatchStmt { arms, .. } => {
+                for arm in arms {
+                    if nodes_use_children(arm.body) { return true }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// ASCII lowercase helper for HTML tag and attribute names.
+pub fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 'A' && ch <= 'Z' {
+            b.push_byte(ch + 32)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    std.bytes.Bytes.into_str(move b) ?? ""
+}

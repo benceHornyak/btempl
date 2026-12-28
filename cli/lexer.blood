@@ -1,0 +1,633 @@
+/// Lexer and low-level scanning primitives for `.btempl` template files.
+namespace btempl_cli.lexer
+
+/// Classification of a lexical token produced by `tokenize`.
+@derive(Copy, std.Eq, std.Show)
+pub enum TokenKind {
+    Ident,
+    StringLit,
+    IntLit,
+    LineComment,
+    HtmlComment,
+    Doctype,
+    At,
+    LBrace,
+    RBrace,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LAngle,
+    RAngle,
+    SlashRAngle,
+    LAngleSlash,
+    Eq,
+    FatArrow,
+    QuestionEq,
+    DotDotDot,
+    Comma,
+    Colon,
+    Dot,
+    Newline,
+    Symbol,
+    Eof,
+}
+
+/// A single lexical token with its source text and exact span.
+@derive(std.Eq, std.Show)
+pub struct Token {
+    pub kind: TokenKind,
+    pub text: str,
+    pub span: btempl_cli.ast.Span,
+}
+
+/// Lexical error with diagnostic message and source span.
+@derive(std.Eq, std.Show)
+pub struct LexError {
+    pub message: str,
+    pub span: btempl_cli.ast.Span,
+}
+
+/// Cursor-based lexer tracking 0-indexed byte offset and 1-indexed line/column.
+pub struct Lexer {
+    pub src: str,
+    pub offset: u64 = 0,
+    pub line: u64 = 1,
+    pub col: u64 = 1,
+}
+
+/// Creates a new lexer positioned at the start of `src`.
+pub fn Lexer.new(src: str) -> Lexer {
+    Lexer {
+        src: src.clone(),
+        offset: 0,
+        line: 1,
+        col: 1,
+    }
+}
+
+/// Returns the current cursor position as an AST `Position`.
+pub fn Lexer.pos(l: Lexer) -> btempl_cli.ast.Position {
+    btempl_cli.ast.Position {
+        offset: l.offset,
+        line: l.line,
+        col: l.col,
+    }
+}
+
+/// Returns whether the lexer has reached the end of input.
+pub fn Lexer.eof(l: Lexer) -> bool {
+    l.offset >= l.src.len()
+}
+
+/// Peeks the current byte without advancing, or `0` at EOF.
+pub fn Lexer.peek(l: Lexer) -> u8 {
+    if l.offset >= l.src.len() {
+        0
+    } else {
+        l.src.byte(l.offset)
+    }
+}
+
+/// Peeks the byte at `offset + delta` without advancing, or `0` past EOF.
+pub fn Lexer.peek_at(l: Lexer, delta: u64) -> u8 {
+    let idx = l.offset + delta
+    if idx >= l.src.len() {
+        0
+    } else {
+        l.src.byte(idx)
+    }
+}
+
+/// Returns whether the remaining input starts with exact string `s`.
+pub fn Lexer.starts_with(l: Lexer, s: str) -> bool {
+    let n = s.len()
+    if l.offset + n > l.src.len() {
+        return false
+    }
+    for i in 0..n {
+        if l.src.byte(l.offset + i) != s.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns whether the remaining input starts with `s` (ASCII case-insensitive).
+pub fn Lexer.starts_with_ci(l: Lexer, s: str) -> bool {
+    let n = s.len()
+    if l.offset + n > l.src.len() {
+        return false
+    }
+    for i in 0..n {
+        if to_ascii_lower(l.src.byte(l.offset + i)) != to_ascii_lower(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Advances by one byte and updates `offset`, `line`, and `col`.
+pub fn Lexer.advance(mut l: Lexer) -> u8 {
+    if l.offset >= l.src.len() {
+        return 0
+    }
+    let ch = l.src.byte(l.offset)
+    l.offset += 1
+    if ch == '\n' {
+        l.line += 1
+        l.col = 1
+    } else {
+        l.col += 1
+    }
+    ch
+}
+
+/// Advances by `n` bytes (stopping early at EOF).
+pub fn Lexer.advance_n(mut l: Lexer, n: u64) {
+    for _ in 0..n {
+        if l.eof() {
+            break
+        }
+        l.advance()
+    }
+}
+
+/// Skips all ASCII whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`).
+pub fn Lexer.skip_ws(mut l: Lexer) {
+    while !l.eof() && is_ws(l.peek()) {
+        l.advance()
+    }
+}
+
+/// Skips horizontal ASCII whitespace (`' '`, `'\t'`, `'\r'`).
+pub fn Lexer.skip_horiz_ws(mut l: Lexer) {
+    while !l.eof() && is_horiz_ws(l.peek()) {
+        l.advance()
+    }
+}
+
+/// Skips a Blood `//` line comment (including its trailing `\n` if present).
+pub fn Lexer.skip_blood_line_comment(mut l: Lexer) -> bool {
+    if !l.starts_with("//") {
+        return false
+    }
+    while !l.eof() && l.peek() != '\n' {
+        l.advance()
+    }
+    if !l.eof() && l.peek() == '\n' {
+        l.advance()
+    }
+    true
+}
+
+/// Scans an ASCII identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+pub fn Lexer.scan_ident(mut l: Lexer) -> str {
+    let start = l.offset
+    if !l.eof() && is_ident_start(l.peek()) {
+        l.advance()
+        while !l.eof() && is_ident_continue(l.peek()) {
+            l.advance()
+        }
+    }
+    l.src[start..l.offset].clone()
+}
+
+/// Scans a dot-qualified identifier (e.g. `web.Csrf`, `std.sys.Clock`, `ui.Card`).
+pub fn Lexer.scan_qualified_ident(mut l: Lexer) -> str {
+    let start = l.offset
+    let first = l.scan_ident()
+    if first.is_empty() {
+        return ""
+    }
+    while !l.eof() && l.peek() == '.' && is_ident_start(l.peek_at(1)) {
+        l.advance()
+        l.scan_ident()
+    }
+    l.src[start..l.offset].clone()
+}
+
+/// Scans an HTML tag or attribute name (`[A-Za-z0-9_:@.-]+`).
+pub fn Lexer.scan_html_name(mut l: Lexer) -> str {
+    let start = l.offset
+    while !l.eof() && is_html_name_char(l.peek()) {
+        l.advance()
+    }
+    l.src[start..l.offset].clone()
+}
+
+/// Scans a quoted string (`"..."` or `'...'`), returning its inner text and advancing past the closing quote.
+pub fn Lexer.scan_quoted_string(mut l: Lexer, quote: u8) -> str fails { LexError } {
+    let start_pos = l.pos()
+    if l.eof() || l.peek() != quote {
+        fail LexError {
+            message: "expected opening quote",
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+    l.advance()
+    let inner_start = l.offset
+    while !l.eof() {
+        let ch = l.peek()
+        if ch == '\\' {
+            l.advance()
+            if !l.eof() {
+                l.advance()
+            }
+        } else if ch == quote {
+            let inner_end = l.offset
+            l.advance()
+            return l.src[inner_start..inner_end].clone()
+        } else {
+            l.advance()
+        }
+    }
+    fail LexError {
+        message: "unterminated string literal",
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+/// Skips a Blood string literal (`"..."`, `"""..."""`, `r"..."`), char literal (`'a'`),
+/// or `//` line comment if one starts at the current cursor. Returns `true` if consumed.
+pub fn Lexer.skip_blood_string_or_comment(mut l: Lexer) -> bool fails { LexError } {
+    if l.starts_with("//") {
+        l.skip_blood_line_comment()
+        return true
+    }
+    if l.starts_with("\"\"\"") {
+        let start_pos = l.pos()
+        l.advance_n(3)
+        while !l.eof() {
+            if l.starts_with("\"\"\"") {
+                l.advance_n(3)
+                return true
+            }
+            l.advance()
+        }
+        fail LexError {
+            message: "unterminated triple-quoted string literal",
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+    if l.peek() == 'r' && l.peek_at(1) == '"' {
+        let start_pos = l.pos()
+        l.advance_n(2)
+        while !l.eof() {
+            if l.peek() == '"' {
+                l.advance()
+                return true
+            }
+            l.advance()
+        }
+        fail LexError {
+            message: "unterminated raw string literal",
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+    if l.peek() == '"' {
+        let start_pos = l.pos()
+        l.advance()
+        while !l.eof() {
+            let ch = l.peek()
+            if ch == '\\' {
+                l.advance()
+                if !l.eof() {
+                    l.advance()
+                }
+            } else if ch == '$' && l.peek_at(1) == '{' {
+                l.advance_n(2)
+                l.scan_balanced('{', '}')?
+            } else if ch == '"' {
+                l.advance()
+                return true
+            } else {
+                l.advance()
+            }
+        }
+        fail LexError {
+            message: "unterminated string literal",
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+    if l.peek() == '\'' {
+        let start_pos = l.pos()
+        l.advance()
+        while !l.eof() {
+            let ch = l.peek()
+            if ch == '\\' {
+                l.advance()
+                if !l.eof() {
+                    l.advance()
+                }
+            } else if ch == '\'' {
+                l.advance()
+                return true
+            } else if ch == '\n' {
+                fail LexError {
+                    message: "unterminated character literal",
+                    span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+                }
+            } else {
+                l.advance()
+            }
+        }
+        fail LexError {
+            message: "unterminated character literal",
+            span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+        }
+    }
+    false
+}
+
+/// Scans from immediately AFTER `open` up to the matching `close`, respecting Blood strings,
+/// raw strings, char literals, and `//` line comments. Advances past `close` and returns the inner slice.
+pub fn Lexer.scan_balanced(mut l: Lexer, open: u8, close: u8) -> str fails { LexError } {
+    let start_pos = l.pos()
+    let inner_start = l.offset
+    let depth: u64 = 1
+    while !l.eof() {
+        if l.skip_blood_string_or_comment()? {
+            continue
+        }
+        let ch = l.peek()
+        if ch == open {
+            depth += 1
+            l.advance()
+        } else if ch == close {
+            depth -= 1
+            if depth == 0 {
+                let inner_end = l.offset
+                l.advance()
+                return l.src[inner_start..inner_end].clone()
+            }
+            l.advance()
+        } else {
+            l.advance()
+        }
+    }
+    fail LexError {
+        message: "unclosed delimiter",
+        span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+    }
+}
+
+/// Tokenizes a `.btempl` source string into a flat token stream ending with `TokenKind.Eof`.
+pub fn tokenize(src: str) -> Vec<Token> fails { LexError } {
+    let l = Lexer.new(src)
+    let tokens: Vec<Token> = []
+    while !l.eof() {
+        l.skip_horiz_ws()
+        if l.eof() {
+            break
+        }
+        let start_pos = l.pos()
+        let start_off = l.offset
+        let ch = l.peek()
+        if ch == '\n' {
+            l.advance()
+            tokens.push(Token {
+                kind: .Newline,
+                text: "\n",
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if l.starts_with("//") {
+            while !l.eof() && l.peek() != '\n' {
+                l.advance()
+            }
+            tokens.push(Token {
+                kind: .LineComment,
+                text: l.src[start_off..l.offset].clone(),
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if l.starts_with("<!--") {
+            l.advance_n(4)
+            let closed = false
+            while !l.eof() {
+                if l.starts_with("-->") {
+                    l.advance_n(3)
+                    closed = true
+                    break
+                }
+                l.advance()
+            }
+            if !closed {
+                fail LexError {
+                    message: "unterminated HTML comment",
+                    span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+                }
+            }
+            tokens.push(Token {
+                kind: .HtmlComment,
+                text: l.src[start_off..l.offset].clone(),
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if l.starts_with_ci("<!doctype") {
+            let closed = false
+            while !l.eof() {
+                if l.peek() == '>' {
+                    l.advance()
+                    closed = true
+                    break
+                }
+                l.advance()
+            }
+            if !closed {
+                fail LexError {
+                    message: "unterminated DOCTYPE declaration",
+                    span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+                }
+            }
+            tokens.push(Token {
+                kind: .Doctype,
+                text: l.src[start_off..l.offset].clone(),
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if l.starts_with("</") {
+            l.advance_n(2)
+            tokens.push(Token {
+                kind: .LAngleSlash,
+                text: "</",
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if l.starts_with("/>") {
+            l.advance_n(2)
+            tokens.push(Token {
+                kind: .SlashRAngle,
+                text: "/>",
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if l.starts_with("=>") {
+            l.advance_n(2)
+            tokens.push(Token {
+                kind: .FatArrow,
+                text: "=>",
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if l.starts_with("?=") {
+            l.advance_n(2)
+            tokens.push(Token {
+                kind: .QuestionEq,
+                text: "?=",
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if l.starts_with("...") {
+            l.advance_n(3)
+            tokens.push(Token {
+                kind: .DotDotDot,
+                text: "...",
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if ch == '"' || ch == '\'' {
+            let text = l.scan_quoted_string(ch)?
+            tokens.push(Token {
+                kind: .StringLit,
+                text,
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if ch == '@' {
+            l.advance()
+            tokens.push(Token { kind: .At, text: "@", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == '{' {
+            l.advance()
+            tokens.push(Token { kind: .LBrace, text: "{", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == '}' {
+            l.advance()
+            tokens.push(Token { kind: .RBrace, text: "}", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == '(' {
+            l.advance()
+            tokens.push(Token { kind: .LParen, text: "(", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == ')' {
+            l.advance()
+            tokens.push(Token { kind: .RParen, text: ")", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == '[' {
+            l.advance()
+            tokens.push(Token { kind: .LBracket, text: "[", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == ']' {
+            l.advance()
+            tokens.push(Token { kind: .RBracket, text: "]", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == '<' {
+            l.advance()
+            tokens.push(Token { kind: .LAngle, text: "<", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == '>' {
+            l.advance()
+            tokens.push(Token { kind: .RAngle, text: ">", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == '=' {
+            l.advance()
+            tokens.push(Token { kind: .Eq, text: "=", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == ',' {
+            l.advance()
+            tokens.push(Token { kind: .Comma, text: ",", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == ':' {
+            l.advance()
+            tokens.push(Token { kind: .Colon, text: ":", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if ch == '.' {
+            l.advance()
+            tokens.push(Token { kind: .Dot, text: ".", span: btempl_cli.ast.Span.new(start_pos, l.pos()) })
+        } else if is_digit(ch) {
+            while !l.eof() && is_digit(l.peek()) {
+                l.advance()
+            }
+            tokens.push(Token {
+                kind: .IntLit,
+                text: l.src[start_off..l.offset].clone(),
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else if is_ident_start(ch) {
+            let ident = l.scan_ident()
+            tokens.push(Token {
+                kind: .Ident,
+                text: ident,
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        } else {
+            l.advance()
+            while !l.eof() && !l.src.is_char_boundary(l.offset) {
+                l.advance()
+            }
+            tokens.push(Token {
+                kind: .Symbol,
+                text: l.src[start_off..l.offset].clone(),
+                span: btempl_cli.ast.Span.new(start_pos, l.pos()),
+            })
+        }
+    }
+    let eof_pos = l.pos()
+    tokens.push(Token {
+        kind: .Eof,
+        text: "",
+        span: btempl_cli.ast.Span.new(eof_pos, eof_pos),
+    })
+    tokens
+}
+
+/// Returns whether `ch` is ASCII whitespace.
+pub fn is_ws(ch: u8) -> bool {
+    ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'
+}
+
+/// Returns whether `ch` is horizontal ASCII whitespace.
+pub fn is_horiz_ws(ch: u8) -> bool {
+    ch == ' ' || ch == '\t' || ch == '\r'
+}
+
+/// Returns whether `ch` is an ASCII decimal digit.
+pub fn is_digit(ch: u8) -> bool {
+    ch >= '0' && ch <= '9'
+}
+
+/// Returns whether `ch` can start an ASCII identifier.
+pub fn is_ident_start(ch: u8) -> bool {
+    (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_'
+}
+
+/// Returns whether `ch` can continue an ASCII identifier.
+pub fn is_ident_continue(ch: u8) -> bool {
+    is_ident_start(ch) || is_digit(ch)
+}
+
+/// Returns whether `ch` is valid in an HTML tag or attribute name.
+pub fn is_html_name_char(ch: u8) -> bool {
+    is_ident_continue(ch) || ch == '-' || ch == ':' || ch == '@' || ch == '.'
+}
+
+priv fn to_ascii_lower(ch: u8) -> u8 {
+    if ch >= 'A' && ch <= 'Z' {
+        ch + 32
+    } else {
+        ch
+    }
+}
+
+test "lexer_primitives_and_spans" {
+    let l = Lexer.new("  hello\nui.Card data-x:y")
+    l.skip_horiz_ws()
+    assert l.pos().line == 1
+    assert l.pos().col == 3
+    assert l.scan_ident() == "hello"
+    l.skip_ws()
+    assert l.pos().line == 2
+    assert l.pos().col == 1
+    assert l.scan_qualified_ident() == "ui.Card"
+    l.skip_horiz_ws()
+    assert l.scan_html_name() == "data-x:y"
+    assert l.eof()
+}
+
+test "lexer_scan_balanced_respects_strings_chars_comments" {
+    let l = Lexer.new("{ a + \"}\" + r\"}\" + '}' // }\n + { b } }")
+    assert l.advance() == '{'
+    let inner = l.scan_balanced('{', '}')?
+    assert inner == " a + \"}\" + r\"}\" + '}' // }\n + { b } "
+    assert l.eof()
+}
+
+test "lexer_tokenize_btempl" {
+    let toks = tokenize("pub templ Hi(x: str) {\n  <!-- note -->\n  <div disabled?={ ok }></div>\n}")?
+    assert toks.len() > 10
+    assert toks[0].kind == .Ident
+    assert toks[0].text == "pub"
+    assert toks[1].kind == .Ident
+    assert toks[1].text == "templ"
+    assert toks[toks.len() - 1].kind == .Eof
+}
