@@ -169,6 +169,31 @@ pub struct LspCompletionItem {
     pub insert_text: str,
 }
 
+/// LSP text edit returned by `textDocument/formatting`.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LspTextEdit {
+    pub range: LspRange,
+    pub new_text: str,
+}
+
+/// LSP document symbol returned by `textDocument/documentSymbol`.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LspDocumentSymbol {
+    pub name: str,
+    pub detail: str,
+    pub kind: u64,
+    pub range: LspRange,
+    pub selection_range: LspRange,
+}
+
+/// LSP semantic tokens payload returned by `textDocument/semanticTokens/full`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct LspSemanticTokens {
+    pub data: Vec<u64>,
+}
+
 // ============================================================================
 // 3. URI Helpers
 // ============================================================================
@@ -612,6 +637,383 @@ pub fn ProxySession.translate_definition_response(
     out
 }
 
+priv fn end_position_of_text(src: str) -> LspPosition {
+    let line: u64 = 0
+    let col: u64 = 0
+    for i in 0..src.len() {
+        if src.byte(i) == '\n' {
+            line += 1
+            col = 0
+        } else {
+            col += 1
+        }
+    }
+    LspPosition { line, character: col }
+}
+
+/// Formats an open `.btempl` document via `btempl_cli.fmt.format_source`, returning
+/// a single full-document `LspTextEdit` if changes are needed, or `[]` if already
+/// formatted, not open, or unparseable.
+pub fn ProxySession.format_document(
+    s: ProxySession,
+    btempl_uri: str,
+) -> Vec<LspTextEdit> {
+    let .Some(doc) = s.docs.get_view(btempl_uri) else {
+        return []
+    }
+    let formatted = btempl_cli.fmt.format_source(doc.btempl_uri, doc.btempl_src) catch {
+        btempl_cli.parser.ParseError { .. } => return []
+    }
+    if formatted == doc.btempl_src {
+        return []
+    }
+    let end_pos = end_position_of_text(doc.btempl_src)
+    [
+        LspTextEdit {
+            range: LspRange {
+                start: LspPosition { line: 0, character: 0 },
+                end: end_pos,
+            },
+            new_text: formatted,
+        },
+    ]
+}
+
+priv fn format_templ_detail(decl: btempl_cli.ast.TemplDecl) -> str {
+    let out = std.bytes.Bytes.new()
+    if !decl.type_params.is_empty() {
+        out.push_byte('<')
+        out.push_str(decl.type_params)
+        out.push_byte('>')
+    }
+    out.push_byte('(')
+    for i in 0..decl.params.len() {
+        if i > 0 {
+            out.push_str(", ")
+        }
+        let p = decl.params[i]
+        if !p.mode.is_empty() {
+            out.push_str(p.mode)
+            out.push_byte(' ')
+        }
+        out.push_str(p.name)
+        out.push_str(": ")
+        out.push_str(p.ty)
+    }
+    out.push_byte(')')
+    if !decl.needs_clauses.is_empty() {
+        out.push_str(" needs { ")
+        for i in 0..decl.needs_clauses.len() {
+            if i > 0 {
+                out.push_str(", ")
+            }
+            out.push_str(decl.needs_clauses[i])
+        }
+        out.push_str(" }")
+    }
+    if !decl.fails_clauses.is_empty() {
+        out.push_str(" fails { ")
+        for i in 0..decl.fails_clauses.len() {
+            if i > 0 {
+                out.push_str(", ")
+            }
+            out.push_str(decl.fails_clauses[i])
+        }
+        out.push_str(" }")
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+/// Parses an open `.btempl` document via `btempl_cli.parser.parse` and returns
+/// `LspDocumentSymbol` entries (kind `12` = Function) for every `TopItem.Templ`.
+pub fn ProxySession.document_symbols(
+    s: ProxySession,
+    btempl_uri: str,
+) -> Vec<LspDocumentSymbol> {
+    let .Some(doc) = s.docs.get_view(btempl_uri) else {
+        return []
+    }
+    let file = btempl_cli.parser.parse(doc.btempl_uri, doc.btempl_src) catch {
+        btempl_cli.parser.ParseError { .. } => return []
+    }
+    let out: Vec<LspDocumentSymbol> = []
+    for i in 0..file.items.len() {
+        match file.items[i] {
+            .Templ { decl } => {
+                out.push(LspDocumentSymbol {
+                    name: decl.name.clone(),
+                    detail: format_templ_detail(decl),
+                    kind: 12,
+                    range: span_to_lsp_range(decl.span),
+                    selection_range: span_to_lsp_range(decl.name_span),
+                })
+            }
+            .Blood { .. } => {}
+        }
+    }
+    out
+}
+
+priv fn is_btempl_keyword(word: str) -> bool {
+    word == "templ"
+        || word == "pub"
+        || word == "priv"
+        || word == "namespace"
+        || word == "needs"
+        || word == "fails"
+        || word == "if"
+        || word == "else"
+        || word == "for"
+        || word == "in"
+        || word == "match"
+        || word == "let"
+        || word == "fn"
+        || word == "struct"
+        || word == "enum"
+        || word == "mut"
+        || word == "move"
+        || word == "return"
+        || word == "true"
+        || word == "false"
+        || word == "children"
+        || word == "use"
+        || word == "import"
+        || word == "const"
+        || word == "while"
+        || word == "loop"
+        || word == "break"
+        || word == "continue"
+        || word == "try"
+        || word == "catch"
+        || word == "fail"
+        || word == "provide"
+        || word == "trait"
+        || word == "impl"
+        || word == "type"
+        || word == "where"
+        || word == "is"
+        || word == "as"
+}
+
+priv fn is_blood_primitive_type(word: str) -> bool {
+    word == "str"
+        || word == "bool"
+        || word == "u8"
+        || word == "u16"
+        || word == "u32"
+        || word == "u64"
+        || word == "i8"
+        || word == "i16"
+        || word == "i32"
+        || word == "i64"
+        || word == "f32"
+        || word == "f64"
+        || word == "char"
+        || word == "usize"
+        || word == "isize"
+}
+
+priv fn is_pascal_case_ident(word: str) -> bool {
+    if word.is_empty() {
+        return false
+    }
+    let first = word.byte(0)
+    first >= 'A' && first <= 'Z'
+}
+
+priv fn prev_non_newline_idx(tokens: Vec<btempl_cli.lexer.Token>, idx: u64) -> Option<u64> {
+    let i = idx
+    while i > 0 {
+        i -= 1
+        if tokens[i].kind != .Newline {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn next_non_newline_idx(tokens: Vec<btempl_cli.lexer.Token>, idx: u64) -> Option<u64> {
+    let i = idx + 1
+    while i < tokens.len() {
+        if tokens[i].kind != .Newline {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+// Semantic token legend indices:
+// 0 = keyword, 1 = function, 2 = type, 3 = variable, 4 = string, 5 = comment
+priv fn classify_semantic_token(tokens: Vec<btempl_cli.lexer.Token>, idx: u64) -> Option<u64> {
+    let tok = tokens[idx]
+    match tok.kind {
+        .LineComment | .HtmlComment => .Some(5),
+        .StringLit => .Some(4),
+        .Doctype => .Some(0),
+        .Ident => {
+            let prev_idx = prev_non_newline_idx(tokens, idx)
+            let next_idx = next_non_newline_idx(tokens, idx)
+
+            if prev_idx is .Some(pi) {
+                let prev = tokens[pi]
+                if prev.kind == .At {
+                    if tok.text == "raw" {
+                        return .Some(0)
+                    }
+                    return .Some(1)
+                }
+                if prev.kind == .Ident && (prev.text == "templ" || prev.text == "fn") {
+                    return .Some(1)
+                }
+                if prev.kind == .LAngle || prev.kind == .LAngleSlash {
+                    return .Some(0)
+                }
+            }
+
+            if is_btempl_keyword(tok.text) {
+                return .Some(0)
+            }
+            if is_blood_primitive_type(tok.text) {
+                return .Some(2)
+            }
+            if next_idx is .Some(ni) {
+                if tokens[ni].kind == .LParen {
+                    return .Some(1)
+                }
+            }
+            if is_pascal_case_ident(tok.text) {
+                return .Some(2)
+            }
+            .Some(3)
+        }
+        _ => .None,
+    }
+}
+
+priv fn emit_semantic_segment(
+    mut data: Vec<u64>,
+    mut prev_line: u64,
+    mut prev_char: u64,
+    line: u64,
+    col: u64,
+    len: u64,
+    token_type: u64,
+) {
+    if len == 0 {
+        return
+    }
+    if line < prev_line || (line == prev_line && col < prev_char) {
+        return
+    }
+    let delta_line = line - prev_line
+    let delta_start = if delta_line == 0 { col - prev_char } else { col }
+    data.push(delta_line)
+    data.push(delta_start)
+    data.push(len)
+    data.push(token_type)
+    data.push(0)
+    prev_line = line
+    prev_char = col
+}
+
+/// Tokenizes an open `.btempl` document via `btempl_cli.lexer.tokenize` and returns
+/// LSP delta-encoded `[deltaLine, deltaStartChar, length, tokenType, tokenModifiers]`
+/// semantic tokens matching the advertised legend.
+pub fn ProxySession.semantic_tokens_full(
+    s: ProxySession,
+    btempl_uri: str,
+) -> LspSemanticTokens {
+    let .Some(doc) = s.docs.get_view(btempl_uri) else {
+        return LspSemanticTokens { data: [] }
+    }
+    let tokens = btempl_cli.lexer.tokenize(doc.btempl_src) catch {
+        btempl_cli.lexer.LexError { .. } => return LspSemanticTokens { data: [] }
+    }
+
+    let data: Vec<u64> = []
+    let prev_line: u64 = 0
+    let prev_char: u64 = 0
+
+    for i in 0..tokens.len() {
+        let .Some(token_type) = classify_semantic_token(tokens, i) else {
+            continue
+        }
+        let tok = tokens[i]
+        let start_off = tok.span.start.offset
+        let end_off = if tok.span.end.offset <= doc.btempl_src.len() {
+            tok.span.end.offset
+        } else {
+            doc.btempl_src.len()
+        }
+        if end_off <= start_off {
+            continue
+        }
+
+        let start_line = if tok.span.start.line > 0 { tok.span.start.line - 1 } else { 0 }
+        let start_col = if tok.span.start.col > 0 { tok.span.start.col - 1 } else { 0 }
+
+        if tok.span.start.line == tok.span.end.line {
+            let tok_len = end_off - start_off
+            emit_semantic_segment(
+                mut data,
+                mut prev_line,
+                mut prev_char,
+                start_line,
+                start_col,
+                tok_len,
+                token_type,
+            )
+        } else {
+            // Split multi-line tokens (such as multi-line HTML comments or strings) per line.
+            let cur_line = start_line
+            let cur_col = start_col
+            let seg_start = start_off
+            let j = start_off
+            while j < end_off {
+                if doc.btempl_src.byte(j) == '\n' {
+                    let seg_end = if j > seg_start && doc.btempl_src.byte(j - 1) == '\r' {
+                        j - 1
+                    } else {
+                        j
+                    }
+                    emit_semantic_segment(
+                        mut data,
+                        mut prev_line,
+                        mut prev_char,
+                        cur_line,
+                        cur_col,
+                        seg_end - seg_start,
+                        token_type,
+                    )
+                    cur_line += 1
+                    cur_col = 0
+                    seg_start = j + 1
+                }
+                j += 1
+            }
+            if seg_start < end_off {
+                let seg_end = if end_off > seg_start && doc.btempl_src.byte(end_off - 1) == '\r' {
+                    end_off - 1
+                } else {
+                    end_off
+                }
+                emit_semantic_segment(
+                    mut data,
+                    mut prev_line,
+                    mut prev_char,
+                    cur_line,
+                    cur_col,
+                    seg_end - seg_start,
+                    token_type,
+                )
+            }
+        }
+    }
+
+    LspSemanticTokens { data }
+}
+
 // ============================================================================
 // 5. JSON-RPC Message Dispatch & Stdio Runner
 // ============================================================================
@@ -653,6 +1055,27 @@ priv fn build_initialize_response(id_raw: str) -> str {
     w.end_array()
     w.end_object()
     w.field_bool("definitionProvider", true)
+    w.field_bool("documentFormattingProvider", true)
+    w.field_bool("documentSymbolProvider", true)
+    w.key("semanticTokensProvider")
+    w.begin_object()
+    w.key("legend")
+    w.begin_object()
+    w.key("tokenTypes")
+    w.begin_array()
+    w.str("keyword")
+    w.str("function")
+    w.str("type")
+    w.str("variable")
+    w.str("string")
+    w.str("comment")
+    w.end_array()
+    w.key("tokenModifiers")
+    w.begin_array()
+    w.end_array()
+    w.end_object()
+    w.field_bool("full", true)
+    w.end_object()
     w.end_object()
     w.key("serverInfo")
     w.begin_object()
@@ -792,6 +1215,15 @@ priv fn extract_uri_and_pos(params: std.json.Cursor) -> Option<(str, LspPosition
         let line = pos_cur.field("line")?.as_u64()?
         let character = pos_cur.field("character")?.as_u64()?
         .Some((uri, LspPosition { line, character }))
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn extract_text_document_uri(params: std.json.Cursor) -> Option<str> {
+    try {
+        let td = params.field("textDocument")?
+        .Some(td.field("uri")?.as_str()?)
     } catch {
         std.json.Bad { .. } => .None
     }
@@ -971,6 +1403,45 @@ pub fn ProxySession.handle_client_message(
                     .None => [],
                 }
             }
+        }
+    }
+
+    if method == "textDocument/formatting" {
+        let .Some(uri) = extract_text_document_uri(params) else {
+            return []
+        }
+        if !is_btempl_uri(uri) {
+            return [json_msg.clone()]
+        }
+        return match id_raw {
+            .Some(id) => [build_json_response(id, s.format_document(uri))],
+            .None => [],
+        }
+    }
+
+    if method == "textDocument/documentSymbol" {
+        let .Some(uri) = extract_text_document_uri(params) else {
+            return []
+        }
+        if !is_btempl_uri(uri) {
+            return [json_msg.clone()]
+        }
+        return match id_raw {
+            .Some(id) => [build_json_response(id, s.document_symbols(uri))],
+            .None => [],
+        }
+    }
+
+    if method == "textDocument/semanticTokens/full" {
+        let .Some(uri) = extract_text_document_uri(params) else {
+            return []
+        }
+        if !is_btempl_uri(uri) {
+            return [json_msg.clone()]
+        }
+        return match id_raw {
+            .Some(id) => [build_json_response(id, s.semantic_tokens_full(uri))],
+            .None => [],
         }
     }
 
@@ -1239,10 +1710,6 @@ priv fn is_client_bound_message(json_msg: str) -> bool {
     }
 }
 
-priv fn has_json_id(json_msg: str) -> bool {
-    raw_id_from_cursor(std.json.Cursor.new(json_msg)).is_some()
-}
-
 priv fn drop_prefix(mut buf: std.bytes.Bytes, count: u64) {
     if count == 0 {
         return
@@ -1259,15 +1726,45 @@ priv fn drop_prefix(mut buf: std.bytes.Bytes, count: u64) {
 priv fn flush_server_frames(
     s: ProxySession,
     mut server_buf: std.bytes.Bytes,
-) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    target_id: Option<str>,
+) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let matched_target = false
     while true {
         let decoded = decode_frame(server_buf.view_of())
         let .Some(frame) = decoded else {
             break
         }
         drop_prefix(mut server_buf, frame.next_offset)
+        if target_id is .Some(want_id) {
+            if raw_id_from_cursor(std.json.Cursor.new(frame.body)) is .Some(got_id) {
+                if got_id == want_id {
+                    matched_target = true
+                }
+            }
+        }
         let translated = s.handle_server_message(frame.body)
         std.sys.Stdio.write_out(encode_frame(translated))?
+    }
+    matched_target
+}
+
+priv fn drain_child_stderr_nonblocking(
+    mut child: std.sys.IoChild,
+    mut err_buf: std.bytes.Bytes,
+) {
+    while true {
+        let n_opt: Option<u64> = try {
+            .Some(child.read_stderr_within(mut err_buf, 0)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        err_buf.clear()
+        let .Some(n) = n_opt else {
+            break
+        }
+        if n == 0 {
+            break
+        }
     }
 }
 
@@ -1275,12 +1772,36 @@ priv fn drain_child_stdout(
     s: ProxySession,
     mut child: std.sys.IoChild,
     mut server_buf: std.bytes.Bytes,
-    initial_wait_ns: u64,
-) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let wait_ns = initial_wait_ns
+    mut err_buf: std.bytes.Bytes,
+    wait_for_id: Option<str>,
+    max_wait_ns: u64,
+) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    drain_child_stderr_nonblocking(mut child, mut err_buf)
+    let found_target = flush_server_frames(s, mut server_buf, wait_for_id)?
+
+    let slice_ns: u64 = 10_000_000
+    let remaining_ns = max_wait_ns
+    let child_eof = false
+
     while true {
+        let cur_wait: u64 = if wait_for_id.is_some() && !found_target && remaining_ns > 0 {
+            let w = if remaining_ns < slice_ns { remaining_ns } else { slice_ns }
+            remaining_ns -= w
+            w
+        } else if !server_buf.is_empty() && remaining_ns > 0 {
+            let w = if remaining_ns < slice_ns { remaining_ns } else { slice_ns }
+            remaining_ns -= w
+            w
+        } else if remaining_ns > 0 && wait_for_id.is_none() {
+            let w = remaining_ns
+            remaining_ns = 0
+            w
+        } else {
+            0
+        }
+
         let n_opt: Option<u64> = try {
-            .Some(child.read_stdout_within(mut server_buf, wait_ns)?)
+            .Some(child.read_stdout_within(mut server_buf, cur_wait)?)
         } catch {
             std.sys.IoError { kind, path } => {
                 if kind is .TimedOut {
@@ -1290,15 +1811,25 @@ priv fn drain_child_stdout(
                 }
             }
         }
+
+        drain_child_stderr_nonblocking(mut child, mut err_buf)
+
         let .Some(n) = n_opt else {
+            if wait_for_id.is_some() && !found_target && remaining_ns > 0 {
+                continue
+            }
             break
         }
         if n == 0 {
+            child_eof = true
             break
         }
-        flush_server_frames(s, mut server_buf)?
-        wait_ns = 0
+        if flush_server_frames(s, mut server_buf, wait_for_id)? {
+            found_target = true
+        }
     }
+
+    child_eof
 }
 
 /// Runs the in-process JSON-RPC 2.0 Content-Length framed LSP loop over `std.sys.Stdio`
@@ -1344,6 +1875,11 @@ pub fn run_stdio(blood_cmd: str) -> u8 needs { std.sys.Stdio } fails { std.sys.I
 
 /// Runs the full bidirectional LSP proxy over `std.sys.Stdio` backed by a live
 /// `<blood_cmd> lsp` child process spawned via `std.sys.spawn_io`.
+/// Handles local-only requests (`initialize`, `shutdown`, `formatting`, `documentSymbol`,
+/// `semanticTokens/full`) directly without round-tripping to `blood lsp`, forwards
+/// document sync and type-aware requests (`didOpen`, `didChange`, `didClose`, `hover`,
+/// `completion`, `definition`) to the child, and drains all available backend frames
+/// non-blockingly via `handle_server_message`.
 /// Falls back to `run_stdio_local()` when `blood_cmd` is `""` or `"none"`.
 pub fn run_stdio_with_backend(blood_cmd: str) -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
     if blood_cmd.is_empty() || blood_cmd == "none" {
@@ -1357,16 +1893,26 @@ pub fn run_stdio_with_backend(blood_cmd: str) -> u8 needs { std.sys.Stdio, std.s
     let session = ProxySession.new()
     let client_buf = std.bytes.Bytes.new()
     let server_buf = std.bytes.Bytes.new()
+    let err_buf = std.bytes.Bytes.new()
 
     let loop_res: Result<u8, std.sys.IoError> = try {
         let exited = false
+        let child_eof = false
         while !exited {
+            if !child_eof {
+                child_eof = drain_child_stdout(session, mut child, mut server_buf, mut err_buf, .None, 0)?
+            }
+
             let n = std.sys.Stdio.read_in(mut client_buf)?
             if n == 0 {
                 break
             }
 
             while true {
+                if !child_eof {
+                    child_eof = drain_child_stdout(session, mut child, mut server_buf, mut err_buf, .None, 0)?
+                }
+
                 let decoded = decode_frame(client_buf.view_of())
                 let .Some(frame) = decoded else {
                     break
@@ -1388,24 +1934,46 @@ pub fn run_stdio_with_backend(blood_cmd: str) -> u8 needs { std.sys.Stdio, std.s
                 for i in 0..out_msgs.len() {
                     let msg = out_msgs[i]
                     if is_client_bound_message(msg) {
-                        let translated = session.handle_server_message(msg)
-                        std.sys.Stdio.write_out(encode_frame(translated))?
-                    } else {
+                        std.sys.Stdio.write_out(encode_frame(msg))?
+                        if !child_eof {
+                            child_eof = drain_child_stdout(
+                                session,
+                                mut child,
+                                mut server_buf,
+                                mut err_buf,
+                                .None,
+                                0,
+                            )?
+                        }
+                    } else if !child_eof {
                         child.write_all(encode_frame(msg))?
-                        let wait_ns: u64 = if has_json_id(msg) { 50_000_000 } else { 5_000_000 }
-                        drain_child_stdout(session, mut child, mut server_buf, wait_ns)?
+                        let wait_id = raw_id_from_cursor(std.json.Cursor.new(msg))
+                        let wait_ns: u64 = if wait_id.is_some() { 100_000_000 } else { 5_000_000 }
+                        child_eof = drain_child_stdout(
+                            session,
+                            mut child,
+                            mut server_buf,
+                            mut err_buf,
+                            wait_id,
+                            wait_ns,
+                        )?
                     }
                 }
             }
         }
 
         child.close_stdin()
-        while true {
-            let n = child.read_stdout_some(mut server_buf)?
-            if n == 0 {
-                break
+        if !child_eof {
+            while true {
+                drain_child_stderr_nonblocking(mut child, mut err_buf)
+                let n = child.read_stdout_some(mut server_buf)?
+                if n == 0 {
+                    break
+                }
+                let _ = flush_server_frames(session, mut server_buf, .None)?
             }
-            flush_server_frames(session, mut server_buf)?
+        } else {
+            let _ = flush_server_frames(session, mut server_buf, .None)?
         }
 
         .Ok(0)

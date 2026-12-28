@@ -583,3 +583,364 @@ test "lsp: run_stdio_with_backend falls back to local loop when blood_cmd is emp
         assert (cur.field("result")?.field("serverInfo")?.field("name")?.as_str()?) == "btempl-lsp"
     }
 }
+
+// ============================================================================
+// 10. Built-in LSP capabilities: initialize, formatting, documentSymbol,
+//     semanticTokens/full, and local-vs-backend routing
+// ============================================================================
+
+test "lsp: initialize advertises formatting, documentSymbol, and semanticTokens capabilities" {
+    let session = ProxySession.new()
+    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"initialize\",\"params\":{}}"
+    let out = session.handle_client_message(init_req)
+    assert out.len() == 1
+    assert is_client_bound_message(out[0])
+
+    let cur = std.json.Cursor.new(out[0])
+    assert (cur.field("id")?.as_u64()?) == 42
+    let caps = cur.field("result")?.field("capabilities")?
+    assert (caps.field("documentFormattingProvider")?.as_bool()?) == true
+    assert (caps.field("documentSymbolProvider")?.as_bool()?) == true
+
+    let sem = caps.field("semanticTokensProvider")?
+    assert (sem.field("full")?.as_bool()?) == true
+    let legend = sem.field("legend")?
+    let token_types = legend.field("tokenTypes")?
+    assert (token_types.index(0)?.as_str()?) == "keyword"
+    assert (token_types.index(1)?.as_str()?) == "function"
+    assert (token_types.index(2)?.as_str()?) == "type"
+    assert (token_types.index(3)?.as_str()?) == "variable"
+    assert (token_types.index(4)?.as_str()?) == "string"
+    assert (token_types.index(5)?.as_str()?) == "comment"
+
+    let modifiers = legend.field("tokenModifiers")?
+    assert modifiers.next_elem()?.is_none()
+}
+
+test "lsp: textDocument/formatting returns full-document TextEdit for messy file and empty array when formatted" {
+    let session = ProxySession.new()
+    let uri = "file:///app/views/messy.btempl"
+    let messy = "namespace app.views\n\n\n\npub   templ   Card(  title: str  ) {\n<h1   class=\"hero\">{title}</h1>\n}\n"
+
+    let _ = session.sync_document(uri, messy)
+
+    // 1) Messy document produces a single full-document TextEdit via JSON-RPC.
+    let fmt_req = "{\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"},\"options\":{\"tabSize\":4,\"insertSpaces\":true}}}"
+    let fmt_out = session.handle_client_message(fmt_req)
+    assert fmt_out.len() == 1
+    assert is_client_bound_message(fmt_out[0])
+
+    let cur = std.json.Cursor.new(fmt_out[0])
+    assert (cur.field("id")?.as_u64()?) == 100
+    let edits_cur = cur.field("result")?
+    let edit0 = edits_cur.index(0)?
+    let range = edit0.field("range")?
+    assert (range.field("start")?.field("line")?.as_u64()?) == 0
+    assert (range.field("start")?.field("character")?.as_u64()?) == 0
+    // messy has 7 newlines -> end position is (7, 0).
+    assert (range.field("end")?.field("line")?.as_u64()?) == 7
+    assert (range.field("end")?.field("character")?.as_u64()?) == 0
+
+    let new_text = edit0.field("newText")?.as_str()?
+    let expected = "namespace app.views\n\npub templ Card(title: str) {\n    <h1 class=\"hero\">{ title }</h1>\n}\n"
+    assert new_text == expected
+
+    // 2) After applying the formatted source, formatting returns `[]`.
+    let _ = session.sync_document(uri, new_text)
+    let fmt_req2 = "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"},\"options\":{\"tabSize\":4,\"insertSpaces\":true}}}"
+    let fmt_out2 = session.handle_client_message(fmt_req2)
+    assert fmt_out2.len() == 1
+    assert is_client_bound_message(fmt_out2[0])
+    let cur2 = std.json.Cursor.new(fmt_out2[0])
+    assert (cur2.field("id")?.as_u64()?) == 101
+    let res2 = cur2.field("result")?
+    assert res2.next_elem()?.is_none()
+
+    // 3) Unopened `.btempl` URI returns `[]`.
+    let unknown_edits = session.format_document("file:///app/views/missing.btempl")
+    assert unknown_edits.is_empty()
+}
+
+test "lsp: textDocument/documentSymbol returns accurate 0-indexed ranges, names, and details for multi-template file" {
+    let session = ProxySession.new()
+    let uri = "file:///app/views/multi.btempl"
+    // Line 0: namespace app.views
+    // Line 1:
+    // Line 2: pub templ Header(title: str) {
+    //            0123456789^  col 10..16 is `Header`
+    // Line 3:     <h1>{ title }</h1>
+    // Line 4: }
+    // Line 5:
+    // Line 6: templ Feed(items: Vec<str>) needs { Db } fails { AppError } {
+    //            012345^  col 6..10 is `Feed`
+    // Line 7:     <ul></ul>
+    // Line 8: }
+    let src = "namespace app.views\n\npub templ Header(title: str) {\n    <h1>{ title }</h1>\n}\n\ntempl Feed(items: Vec<str>) needs { Db } fails { AppError } {\n    <ul></ul>\n}\n"
+
+    let _ = session.sync_document(uri, src)
+
+    let sym_req = "{\"jsonrpc\":\"2.0\",\"id\":200,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"}}}"
+    let sym_out = session.handle_client_message(sym_req)
+    assert sym_out.len() == 1
+    assert is_client_bound_message(sym_out[0])
+
+    let cur = std.json.Cursor.new(sym_out[0])
+    assert (cur.field("id")?.as_u64()?) == 200
+    let arr = cur.field("result")?
+
+    let s0 = arr.index(0)?
+    assert (s0.field("name")?.as_str()?) == "Header"
+    assert (s0.field("kind")?.as_u64()?) == 12
+    assert (s0.field("detail")?.as_str()?) == "(title: str)"
+    assert (s0.field("range")?.field("start")?.field("line")?.as_u64()?) == 2
+    assert (s0.field("range")?.field("start")?.field("character")?.as_u64()?) == 0
+    assert (s0.field("range")?.field("end")?.field("line")?.as_u64()?) == 4
+    assert (s0.field("range")?.field("end")?.field("character")?.as_u64()?) == 1
+    assert (s0.field("selectionRange")?.field("start")?.field("line")?.as_u64()?) == 2
+    assert (s0.field("selectionRange")?.field("start")?.field("character")?.as_u64()?) == 10
+    assert (s0.field("selectionRange")?.field("end")?.field("line")?.as_u64()?) == 2
+    assert (s0.field("selectionRange")?.field("end")?.field("character")?.as_u64()?) == 16
+
+    let s1 = arr.index(1)?
+    assert (s1.field("name")?.as_str()?) == "Feed"
+    assert (s1.field("kind")?.as_u64()?) == 12
+    assert (s1.field("detail")?.as_str()?) == "(items: Vec<str>) needs { Db } fails { AppError }"
+    assert (s1.field("range")?.field("start")?.field("line")?.as_u64()?) == 6
+    assert (s1.field("range")?.field("start")?.field("character")?.as_u64()?) == 0
+    assert (s1.field("range")?.field("end")?.field("line")?.as_u64()?) == 8
+    assert (s1.field("range")?.field("end")?.field("character")?.as_u64()?) == 1
+    assert (s1.field("selectionRange")?.field("start")?.field("line")?.as_u64()?) == 6
+    assert (s1.field("selectionRange")?.field("start")?.field("character")?.as_u64()?) == 6
+    assert (s1.field("selectionRange")?.field("end")?.field("line")?.as_u64()?) == 6
+    assert (s1.field("selectionRange")?.field("end")?.field("character")?.as_u64()?) == 10
+}
+
+test "lsp: textDocument/semanticTokens/full emits valid delta-encoded 5-tuples" {
+    let session = ProxySession.new()
+    let uri = "file:///app/views/tokens.btempl"
+    // Line 0: namespace app.views
+    // Line 1: // greeting comment
+    // Line 2: pub templ Hello(name: str) needs { Db } {
+    // Line 3:     <h1 class="hero">{ name }</h1>
+    // Line 4: }
+    let src = "namespace app.views\n// greeting comment\npub templ Hello(name: str) needs { Db } {\n    <h1 class=\"hero\">{ name }</h1>\n}\n"
+
+    let _ = session.sync_document(uri, src)
+
+    let tok_req = "{\"jsonrpc\":\"2.0\",\"id\":300,\"method\":\"textDocument/semanticTokens/full\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"}}}"
+    let tok_out = session.handle_client_message(tok_req)
+    assert tok_out.len() == 1
+    assert is_client_bound_message(tok_out[0])
+
+    let cur = std.json.Cursor.new(tok_out[0])
+    assert (cur.field("id")?.as_u64()?) == 300
+    let data_cur = cur.field("result")?.field("data")?
+
+    let nums: Vec<u64> = []
+    let arr = data_cur
+    while true {
+        let elem = arr.next_elem()?
+        let .Some(e) = elem else {
+            break
+        }
+        nums.push(e.as_u64()?)
+    }
+
+    assert !nums.is_empty()
+    assert nums.len() % 5 == 0
+
+    // Reconstruct absolute positions from delta-encoded 5-tuples and verify key tokens.
+    let line: u64 = 0
+    let col: u64 = 0
+    let saw_keyword = false
+    let saw_function = false
+    let saw_type = false
+    let saw_variable = false
+    let saw_string = false
+    let saw_comment = false
+
+    let i: u64 = 0
+    while i < nums.len() {
+        let dl = nums[i]
+        let ds = nums[i + 1]
+        let len = nums[i + 2]
+        let ttype = nums[i + 3]
+        let tmod = nums[i + 4]
+
+        assert len > 0
+        assert ttype <= 5
+        assert tmod == 0
+
+        line += dl
+        col = if dl == 0 { col + ds } else { ds }
+
+        // Line 0, col 0: `namespace` (len 9, keyword = 0)
+        if line == 0 && col == 0 {
+            assert len == 9
+            assert ttype == 0
+            saw_keyword = true
+        }
+        // Line 1, col 0: `// greeting comment` (len 19, comment = 5)
+        if line == 1 && col == 0 {
+            assert len == 19
+            assert ttype == 5
+            saw_comment = true
+        }
+        // Line 2, col 10: `Hello` (len 5, function = 1)
+        if line == 2 && col == 10 {
+            assert len == 5
+            assert ttype == 1
+            saw_function = true
+        }
+        // Line 2, col 22: `str` (len 3, type = 2)
+        if line == 2 && col == 22 {
+            assert len == 3
+            assert ttype == 2
+            saw_type = true
+        }
+        // Line 2, col 16: `name` (len 4, variable = 3)
+        if line == 2 && col == 16 {
+            assert len == 4
+            assert ttype == 3
+            saw_variable = true
+        }
+        // Line 3, col 14: `"hero"` (len 6, string = 4)
+        if line == 3 && col == 14 {
+            assert len == 6
+            assert ttype == 4
+            saw_string = true
+        }
+
+        i += 5
+    }
+
+    assert saw_keyword
+    assert saw_function
+    assert saw_type
+    assert saw_variable
+    assert saw_string
+    assert saw_comment
+}
+
+test "lsp: local-only requests bypass backend while document sync and type queries forward" {
+    let session = ProxySession.new()
+    let uri = "file:///app/views/route.btempl"
+    let open_msg = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\",\"languageId\":\"btempl\",\"version\":1,\"text\":\"namespace app.views\\n\\npub templ Route(x: str) {\\n    <p>{ x }</p>\\n}\\n\"}}}"
+
+    // didOpen forwards to backend (not client-bound).
+    let open_out = session.handle_client_message(open_msg)
+    assert open_out.len() == 1
+    assert !is_client_bound_message(open_out[0])
+
+    // Local-only requests produce client-bound responses directly.
+    let init_out = session.handle_client_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    assert init_out.len() == 1 && is_client_bound_message(init_out[0])
+
+    let fmt_out = session.handle_client_message("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"}}}")
+    assert fmt_out.len() == 1 && is_client_bound_message(fmt_out[0])
+
+    let sym_out = session.handle_client_message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"}}}")
+    assert sym_out.len() == 1 && is_client_bound_message(sym_out[0])
+
+    let sem_out = session.handle_client_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/semanticTokens/full\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"}}}")
+    assert sem_out.len() == 1 && is_client_bound_message(sem_out[0])
+
+    // hover/completion/definition/didClose forward to backend.
+    let hover_out = session.handle_client_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"},\"position\":{\"line\":3,\"character\":9}}}")
+    assert hover_out.len() == 1 && !is_client_bound_message(hover_out[0])
+
+    let comp_out = session.handle_client_message("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"},\"position\":{\"line\":3,\"character\":9}}}")
+    assert comp_out.len() == 1 && !is_client_bound_message(comp_out[0])
+
+    let def_out = session.handle_client_message("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"},\"position\":{\"line\":3,\"character\":9}}}")
+    assert def_out.len() == 1 && !is_client_bound_message(def_out[0])
+
+    let close_out = session.handle_client_message("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"}}}")
+    assert close_out.len() == 1 && !is_client_bound_message(close_out[0])
+
+    // Plain `.blood` URIs pass through formatting/documentSymbol/semanticTokens to backend.
+    let blood_fmt = "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"file:///app/main.blood\"}}}"
+    let blood_fmt_out = session.handle_client_message(blood_fmt)
+    assert blood_fmt_out.len() == 1 && !is_client_bound_message(blood_fmt_out[0])
+    assert blood_fmt_out[0] == blood_fmt
+}
+
+test "lsp: semanticTokens splits multi-line HTML comments across lines and handles end-to-end stdio session" {
+    let session = ProxySession.new()
+    let uri = "file:///app/views/multiline.btempl"
+    let src = "namespace app.views\n\npub templ Note() {\n    <!-- line one\n         line two -->\n    <p>hi</p>\n}\n"
+    let _ = session.sync_document(uri, src)
+
+    let sem = session.semantic_tokens_full(uri)
+    assert !sem.data.is_empty()
+    assert sem.data.len() % 5 == 0
+
+    // Verify both lines 3 and 4 contain comment tokens (type = 5).
+    let line: u64 = 0
+    let col: u64 = 0
+    let comment_line3 = false
+    let comment_line4 = false
+    let i: u64 = 0
+    while i < sem.data.len() {
+        let dl = sem.data[i]
+        let ds = sem.data[i + 1]
+        let len = sem.data[i + 2]
+        let ttype = sem.data[i + 3]
+        assert len > 0
+        line += dl
+        col = if dl == 0 { col + ds } else { ds }
+        if line == 3 && ttype == 5 {
+            comment_line3 = true
+        }
+        if line == 4 && ttype == 5 {
+            comment_line4 = true
+        }
+        i += 5
+    }
+    assert comment_line3
+    assert comment_line4
+
+    // End-to-end framed stdio test for formatting + documentSymbol + semanticTokens/full.
+    provide { std.sys.Stdio.Capture } {
+        let input = std.bytes.Bytes.new()
+        input.push_str(encode_frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\",\"languageId\":\"btempl\",\"version\":1,\"text\":\"namespace app.views\\n\\npub   templ   Note() {\\n<p>hi</p>\\n}\\n\"}}}"))
+        input.push_str(encode_frame("{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"}}}"))
+        input.push_str(encode_frame("{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"}}}"))
+        input.push_str(encode_frame("{\"jsonrpc\":\"2.0\",\"id\":52,\"method\":\"textDocument/semanticTokens/full\",\"params\":{\"textDocument\":{\"uri\":\"${uri}\"}}}"))
+        input.push_str(encode_frame("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"))
+        std.sys.Stdio.Capture.feed(input.view_of())
+
+        let rc = run_stdio_local()?
+        assert rc == 0
+
+        let out_bytes = std.sys.Stdio.Capture.stdout_bytes()
+        let off: u64 = 0
+        let saw_fmt = false
+        let saw_sym = false
+        let saw_sem = false
+        while off < out_bytes.len() {
+            let .Some(frame) = decode_frame(out_bytes.view_of()[off..out_bytes.len()]) else {
+                break
+            }
+            off += frame.next_offset
+            let c = std.json.Cursor.new(frame.body)
+            let id_opt = c.opt_field("id")?
+            if id_opt is .Some(id_c) {
+                let id_val = id_c.as_u64()?
+                if id_val == 50 {
+                    assert (c.field("result")?.index(0)?.field("newText")?.as_str()?).contains("pub templ Note()")
+                    saw_fmt = true
+                } else if id_val == 51 {
+                    assert (c.field("result")?.index(0)?.field("name")?.as_str()?) == "Note"
+                    saw_sym = true
+                } else if id_val == 52 {
+                    assert c.field("result")?.field("data")?.index(0)?.as_u64()? == 0
+                    saw_sem = true
+                }
+            }
+        }
+        assert saw_fmt
+        assert saw_sym
+        assert saw_sem
+    }
+}
