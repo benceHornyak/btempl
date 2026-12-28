@@ -2,7 +2,7 @@
 # btempl one-line installer
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/benceHornyak/btempl/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/benceHornyak/btempl/main/install.sh | sh -s -- --version v1.0.0
+#   curl -fsSL https://raw.githubusercontent.com/benceHornyak/btempl/main/install.sh | sh -s -- --version v0.1.0
 #   curl -fsSL https://raw.githubusercontent.com/benceHornyak/btempl/main/install.sh | sh -s -- --from-source
 set -eu
 

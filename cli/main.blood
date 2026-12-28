@@ -28,5 +28,5 @@ pub fn main() -> u8 {
 }
 
 test "version_smoke" {
-    assert btempl.VERSION == "1.0.0"
+    assert btempl.VERSION == "0.1.0"
 }

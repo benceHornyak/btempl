@@ -2,7 +2,7 @@
   "name": "btempl-vscode",
   "displayName": "btempl for Blood",
   "description": "Syntax highlighting, LSP support, and document formatting for Blood templates (.btempl).",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "publisher": "btempl",
   "license": "MIT",
   "engines": {

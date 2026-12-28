@@ -33,7 +33,7 @@ To package a `.vsix` extension for local installation:
 
 ```bash
 npx @vscode/vsce package
-code --install-extension btempl-vscode-1.0.0.vsix
+code --install-extension btempl-vscode-0.1.0.vsix
 ```
 
 Or run `vsce package` directly if `@vscode/vsce` is installed globally.
