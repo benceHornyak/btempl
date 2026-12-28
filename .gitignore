@@ -1,12 +1,9 @@
-# Binaries
+# Build outputs
 btempl
-*.exe
+target/
+*.o
+*.ll
 *.out
-*.test
-
-# Coverage
-coverage.out
-*.coverprofile
 
 # OS
 .DS_Store

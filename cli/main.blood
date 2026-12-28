@@ -1,0 +1,14 @@
+namespace btempl_cli
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("btempl ${btempl.VERSION}\n")?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+    }
+}
+
+test "version_smoke" {
+    assert btempl.VERSION == "1.0.0"
+}

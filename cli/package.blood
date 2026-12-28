@@ -1,0 +1,11 @@
+/// The `btempl` compiler, formatter, dev live-reload proxy, and LSP proxy CLI.
+Package {
+    name: "btempl_cli"
+    src: "."
+    entry: "btempl_cli.main"
+    deps: [
+        Dep { name: "btempl" }
+    ]
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
+    test_caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
+}
