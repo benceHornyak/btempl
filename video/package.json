@@ -1,0 +1,23 @@
+{
+  "name": "btempl-promo",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "remotion studio",
+    "check": "tsc",
+    "render": "remotion render BtemplPromo out/btempl-promo.mp4 --crf=15",
+    "prerender": "node foley.mjs",
+    "predev": "node foley.mjs"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.551",
+    "@remotion/fonts": "4.0.551",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.551"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}
