@@ -6,13 +6,13 @@ pub fn Layout(mut w: btempl.Writer, title: str, children: (mut btempl.Writer) ->
     w.write_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"csrf-token\" content=\"")?
     btempl.write_escaped_attr(mut w, web.Csrf.token())?
     w.write_str("\"><title>")?
-    btempl.write_escaped_html(mut w, title)?
+    btempl.write_rendered(mut w, title)?
     w.write_str("</title><script src=\"https://unpkg.com/htmx.org@2.0.4\"></script><script src=\"https://unpkg.com/htmx-ext-sse@2.2.2/sse.js\"></script></head><body>")?
     let ts = std.sys.Clock.now()
     w.write_str("<header><h1>")?
-    btempl.write_escaped_html(mut w, title)?
+    btempl.write_rendered(mut w, title)?
     w.write_str("</h1><time class=\"server-clock\">")?
-    btempl.write_escaped_html(mut w, std.text.show(ts))?
+    btempl.write_rendered(mut w, std.text.show(ts))?
     w.write_str("</time></header><main>")?
     children(mut w)?
     w.write_str("</main><footer>Built with btempl and Blood</footer></body></html>")?

@@ -10,11 +10,11 @@ pub fn FormPartial(mut w: btempl.Writer, email: str, error_msg: Option<str>, sub
     w.write_str("\" placeholder=\"you@example.com\">")?
     if error_msg is .Some(msg) {
         w.write_str("<p class=\"error\">")?
-        btempl.write_escaped_html(mut w, msg)?
+        btempl.write_rendered(mut w, msg)?
         w.write_str("</p>")?
     } else if submitted {
         w.write_str("<p class=\"success\">Thanks for subscribing, ")?
-        btempl.write_escaped_html(mut w, email)?
+        btempl.write_rendered(mut w, email)?
         w.write_str("!</p>")?
     }
     w.write_str("<button type=\"submit\">Subscribe</button></form>")?

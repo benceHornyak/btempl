@@ -20,11 +20,11 @@ pub fn TodoRow(mut w: btempl.Writer, item: TodoItem) fails { std.sys.IoError } {
     w.write_str("\" hx-swap=\"outerHTML\">")?
     if item.done {
         w.write_str("<span class=\"todo-title done\">")?
-        btempl.write_escaped_html(mut w, item.title)?
+        btempl.write_rendered(mut w, item.title)?
         w.write_str("</span>")?
     } else {
         w.write_str("<span class=\"todo-title\">")?
-        btempl.write_escaped_html(mut w, item.title)?
+        btempl.write_rendered(mut w, item.title)?
         w.write_str("</span>")?
     }
     w.write_str("</label><button type=\"button\" class=\"todo-delete\" hx-delete=\"")?
@@ -42,6 +42,6 @@ pub fn TodoApp(mut w: btempl.Writer, todos: Vec<TodoItem>, remaining: str) fails
         TodoRow(mut w, todo)?
     }
     w.write_str("</ul><footer class=\"todo-footer\"><span class=\"todo-count\">")?
-    btempl.write_escaped_html(mut w, remaining)?
+    btempl.write_rendered(mut w, remaining)?
     w.write_str(" items left</span></footer></section>")?
 }

@@ -89,6 +89,9 @@ priv fn format_templ_decl(mut out: std.bytes.Bytes, decl: btempl_cli.ast.TemplDe
     }
     out.push_str("templ ")
     out.push_str(decl.name)
+    if !decl.type_params.is_empty() {
+        out.push_str(decl.type_params)
+    }
     out.push_byte('(')
     for i in 0..decl.params.len() {
         if i > 0 {

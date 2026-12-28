@@ -9,7 +9,7 @@ pub fn IndexPage(mut w: btempl.Writer, title: str, items: Vec<str>) needs { web.
         w.write_str("</section><section class=\"feed\" hx-ext=\"sse\" sse-connect=\"/events\" sse-swap=\"message\" hx-swap=\"afterbegin\"><h2>Live Feed</h2><ul id=\"live-feed\">")?
         for item in items {
             w.write_str("<li class=\"feed-item\">")?
-            btempl.write_escaped_html(mut w, item)?
+            btempl.write_rendered(mut w, item)?
             w.write_str("</li>")?
         }
         w.write_str("</ul></section>")?

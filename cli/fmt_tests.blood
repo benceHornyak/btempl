@@ -223,3 +223,29 @@ test "fmt: inline mixed text, expressions, raw expr, and inline elements" {
 
     assert_idempotent("views/feed.btempl", messy, expected)?
 }
+
+// ============================================================================
+// 10. Generic templates and receiver method templates
+// ============================================================================
+
+test "fmt: generic templates and receiver method templates" {
+    let messy = "pub   templ   Table  <  T: btempl.Render  >  (  rows: Vec<T>  )   {\n<table>\nfor row in rows {\n<tr><td>{row}</td></tr>\n}\n</table>\n}\n\npub   templ   User.Card  (  u: User  )   {\n<article><h2>{u.name}</h2></article>\n}\n"
+
+    let expected = "pub templ Table<T: btempl.Render>(rows: Vec<T>) {\n"
+        .concat("    <table>\n")
+        .concat("        for row in rows {\n")
+        .concat("            <tr>\n")
+        .concat("                <td>{ row }</td>\n")
+        .concat("            </tr>\n")
+        .concat("        }\n")
+        .concat("    </table>\n")
+        .concat("}\n")
+        .concat("\n")
+        .concat("pub templ User.Card(u: User) {\n")
+        .concat("    <article>\n")
+        .concat("        <h2>{ u.name }</h2>\n")
+        .concat("    </article>\n")
+        .concat("}\n")
+
+    assert_idempotent("views/generics.btempl", messy, expected)?
+}

@@ -19,7 +19,7 @@ pub fn ConduitFeed(mut w: btempl.Writer, articles: Vec<Article>, active_tag: Opt
     w.write_str("<div class=\"conduit-app\"><nav class=\"navbar navbar-light\"><div class=\"container\"><a class=\"navbar-brand\" href=\"/\">conduit</a><ul class=\"nav navbar-nav pull-xs-right\"><li class=\"nav-item\"><a class=\"nav-link active\" href=\"/\">Home</a></li><li class=\"nav-item\"><a class=\"nav-link\" href=\"/editor\">New Article</a></li><li class=\"nav-item\"><a class=\"nav-link\" href=\"/settings\">Settings</a></li></ul></div></nav><main class=\"home-page\">")?
     if active_tag is .Some(t) {
         w.write_str("<div class=\"tag-filter-banner\"><span>Filtering by tag: </span><strong class=\"active-tag\">#")?
-        btempl.write_escaped_html(mut w, t)?
+        btempl.write_rendered(mut w, t)?
         w.write_str("</strong><a class=\"clear-tag\" href=\"/\">Clear</a></div>")?
     }
     w.write_str("<section class=\"article-feed\">")?
@@ -33,23 +33,23 @@ pub fn ConduitFeed(mut w: btempl.Writer, articles: Vec<Article>, active_tag: Opt
         w.write_str("\"></a><div class=\"info\"><a class=\"author\" href=\"/profile/")?
         btempl.write_escaped_attr(mut w, a.author)?
         w.write_str("\">")?
-        btempl.write_escaped_html(mut w, a.author)?
+        btempl.write_rendered(mut w, a.author)?
         w.write_str("</a><span class=\"date\">")?
-        btempl.write_escaped_html(mut w, a.created_at)?
+        btempl.write_rendered(mut w, a.created_at)?
         w.write_str("</span></div><button type=\"button\" class=\"btn btn-outline-primary btn-sm pull-xs-right\" hx-post=\"/api/articles/")?
         btempl.write_escaped_attr(mut w, a.slug)?
         w.write_str("/favorite\" hx-swap=\"outerHTML\"><span class=\"fav-count\">")?
-        btempl.write_escaped_html(mut w, a.favorites)?
+        btempl.write_rendered(mut w, a.favorites)?
         w.write_str("</span></button></div><a class=\"preview-link\" href=\"/article/")?
         btempl.write_escaped_attr(mut w, a.slug)?
         w.write_str("\"><h1>")?
-        btempl.write_escaped_html(mut w, a.title)?
+        btempl.write_rendered(mut w, a.title)?
         w.write_str("</h1><p>")?
-        btempl.write_escaped_html(mut w, a.description)?
+        btempl.write_rendered(mut w, a.description)?
         w.write_str("</p><span>Read more...</span><ul class=\"tag-list\">")?
         for tag in a.tags {
             w.write_str("<li class=\"tag-default tag-pill tag-outline\">")?
-            btempl.write_escaped_html(mut w, tag)?
+            btempl.write_rendered(mut w, tag)?
             w.write_str("</li>")?
         }
         w.write_str("</ul></a></article>")?

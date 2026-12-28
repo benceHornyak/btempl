@@ -12,9 +12,9 @@ pub struct Person {
 
 pub fn RenderPerson(mut w: btempl.Writer, p: Person, title: str, items: Vec<str>) fails { std.sys.IoError } {
     w.write_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>")?
-    btempl.write_escaped_html(mut w, title)?
+    btempl.write_rendered(mut w, title)?
     w.write_str("</title></head><body><header class=\"profile-header\"><h1>")?
-    btempl.write_escaped_html(mut w, p.name)?
+    btempl.write_rendered(mut w, p.name)?
     w.write_str("</h1>")?
     if p.is_admin {
         w.write_str("<span class=\"badge badge-admin\">Admin</span>")?
@@ -26,13 +26,13 @@ pub fn RenderPerson(mut w: btempl.Writer, p: Person, title: str, items: Vec<str>
     w.write_str("><section class=\"contact\"><p>Contact: <a href=\"")?
     btempl.write_escaped_url(mut w, p.email)?
     w.write_str("\">")?
-    btempl.write_escaped_html(mut w, p.email)?
+    btempl.write_rendered(mut w, p.email)?
     w.write_str("</a></p></section><section class=\"items\"><h2>")?
-    btempl.write_escaped_html(mut w, title)?
+    btempl.write_rendered(mut w, title)?
     w.write_str("</h2><ul class=\"item-list\">")?
     for item in items {
         w.write_str("<li class=\"item\">")?
-        btempl.write_escaped_html(mut w, item)?
+        btempl.write_rendered(mut w, item)?
         w.write_str("</li>")?
     }
     w.write_str("</ul></section></body></html>")?
