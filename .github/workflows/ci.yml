@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.23"
+  BLOOD_SHA256: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+
+jobs:
+  ci:
+    name: Check, Test, Lint & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blood v0.0.23
+        run: |
+          ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}"
+
+          curl -fsSL -o "${ARCHIVE}" "${URL}"
+          echo "${BLOOD_SHA256}  ${ARCHIVE}" | sha256sum --check
+
+          mkdir -p "${HOME}/.blood"
+          tar -xzf "${ARCHIVE}" -C "${HOME}/.blood"
+          rm -f "${ARCHIVE}"
+
+          BLOOD_BIN_DIR="$(find "${HOME}/.blood" -type f -name blood -executable -printf '%h\n' | head -n 1)"
+          if [ -z "${BLOOD_BIN_DIR}" ]; then
+            echo "Error: blood binary not found after extracting ${ARCHIVE}" >&2
+            exit 1
+          fi
+
+          echo "${BLOOD_BIN_DIR}" >> "${GITHUB_PATH}"
+          "${BLOOD_BIN_DIR}/blood" --version
+
+      - name: Type-check workspace
+        run: blood check
+
+      - name: Run test suite
+        run: blood test
+
+      - name: Run linter
+        run: blood lint
+
+      - name: Build CLI and verify version
+        run: blood build --dev btempl_cli.main -o ./btempl && ./btempl version

@@ -4,6 +4,24 @@
 
 Templates live in `.btempl` files and compile ahead-of-time into idiomatic, type-checked `*_templ.blood` source files with static HTML coalescing, context-aware XSS escaping, and first-class Blood `needs` / `fails` / `provide` integration.
 
+[Docs Site](./docs/) · [Benchmarks](./BENCHMARKS.md) · [Agent Skill](./skills/btempl/SKILL.md) · [Go `templ` Ports](./examples/templ-ports/) · [MIT License](./LICENSE)
+
+---
+
+## Performance vs Go `templ`
+
+On Apple M4 (`darwin/arm64`, Blood `0.0.23 -O3` vs Go `1.26.0` + `github.com/a-h/templ v0.3.1118`, 10 samples), `btempl` renders **2.41×–6.35× faster** with **0 allocations and 0 heap bytes per iteration** across 5 real-world Go `templ` repository ports in [`examples/templ-ports/`](./examples/templ-ports/):
+
+| Benchmark | `btempl` (Blood `0.0.23`) | Go `a-h/templ` (`v0.3.1118`) | Speedup |
+|---|---:|---:|---:|
+| **`shadcn-templ` UI** (`axadrn/shadcn-templ`) | **244.4 ns** (0 allocs, 0 B) | 1,550.9 ns (53 allocs, 1,786 B) | **6.35× faster** |
+| **`a-h/templ` Official** (20 items) | **1,039.8 ns** (0 allocs, 0 B) | 3,567.4 ns (92 allocs, 4,163 B) | **3.43× faster** |
+| **`a-h/templ` Blog** (15 posts + Layout) | **3,016.6 ns** (0 allocs, 0 B) | 7,263.2 ns (209 allocs, 5,693 B) | **2.41× faster** |
+| **`todo-go-htmx`** (50 rows) | **3,492.0 ns** (0 allocs, 0 B) | 13,364.4 ns (555 allocs, 12,901 B) | **3.83× faster** |
+| **`conduit-go-htmx`** (20 articles × 3 tags) | **6,021.0 ns** (0 allocs, 0 B) | 19,239.9 ns (564 allocs, 14,028 B) | **3.20× faster** |
+
+See [BENCHMARKS.md](./BENCHMARKS.md) for full methodology, all 12 benchmarks × 10 samples, and reproduction commands.
+
 ---
 
 ## Features
@@ -209,7 +227,8 @@ btempl/
 │   ├── lsp.blood                # Bidirectional JSON-RPC 2.0 LSP proxy
 │   └── *_tests.blood            # Unit, golden, integration, proxy, and LSP tests
 └── examples/
-    └── htmx-app/                # End-to-end HTMX + SSE demo application
+    ├── htmx-app/                # End-to-end HTMX + SSE demo application
+    └── templ-ports/             # Real-world Go `templ` ports & head-to-head benchmarks
 ```
 
 ---
@@ -242,3 +261,13 @@ The `examples/htmx-app` demo showcases idiomatic `btempl` + HTMX architecture in
 - **Typed Effects via `needs`**: Form and timestamp components declare `needs { web.Csrf, std.sys.Clock }`, enabling clean request-scoped CSRF token injection, consistent server timestamps, and deterministic `provide { ... }` unit tests.
 - **HTMX Partial Form Validation**: Uses `btempl.htmx_attrs()` with `hx_post`, `hx_target`, and `hx_swap` to submit forms and swap server-rendered validation errors or updated rows in place without full page reloads.
 - **SSE Live Feed**: Connects live status/event streams using `hx_ext("sse")`, `sse_connect(...)`, and `sse_swap(...)` to push real-time server-rendered HTML fragments to connected browsers.
+
+---
+
+## Documentation, Resources & License
+
+- **Docs Site**: [`docs/`](./docs/)
+- **Benchmarks**: [`BENCHMARKS.md`](./BENCHMARKS.md)
+- **Agent Skill**: [`skills/btempl/SKILL.md`](./skills/btempl/SKILL.md)
+- **Go `templ` Benchmark Ports**: [`examples/templ-ports/`](./examples/templ-ports/)
+- **License**: MIT — see [`LICENSE`](./LICENSE)
