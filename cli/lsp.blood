@@ -1,0 +1,1030 @@
+/// Bidirectional LSP proxy between `.btempl` templates and `blood lsp`.
+/// Implements JSON-RPC 2.0 Content-Length framing, URI & coordinate translation
+/// via `btempl_cli.sourcemap.SourceMap`, bidirectional diagnostics/hover/completion/
+/// go-to-definition mapping, and a stdio JSON-RPC server loop.
+namespace btempl_cli.lsp
+
+// ============================================================================
+// 1. JSON-RPC 2.0 Content-Length Framing
+// ============================================================================
+
+/// Result of decoding a single JSON-RPC 2.0 Content-Length framed message.
+@derive(std.Eq, std.Show)
+pub struct FrameDecode {
+    pub body: str,
+    pub next_offset: u64,
+}
+
+/// Encodes a JSON-RPC payload with an LSP `Content-Length` header.
+pub fn encode_frame(payload: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(payload.len() + 32)
+    out.push_str("Content-Length: ")
+    out.push_u64(payload.len())
+    out.push_str("\r\n\r\n")
+    out.push_str(payload)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn eq_ignore_ascii_case(a: [u8], b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if ascii_lower_byte(a[i]) != ascii_lower_byte(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn find_header_end(buf: [u8]) -> Option<u64> {
+    if buf.len() < 4 {
+        return .None
+    }
+    let limit = buf.len() - 3
+    for i in 0..limit {
+        if buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn parse_content_length_header(headers: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    while i < headers.len() {
+        let line_start = i
+        while i < headers.len() && headers[i] != 10 {
+            i += 1
+        }
+        let line_end = i
+        if line_end > line_start && headers[line_end - 1] == 13 {
+            line_end -= 1
+        }
+        if i < headers.len() && headers[i] == 10 {
+            i += 1
+        }
+
+        // Find ':' separator on this header line.
+        let colon: Option<u64> = .None
+        for j in line_start..line_end {
+            if headers[j] == 58 {
+                colon = .Some(j)
+                break
+            }
+        }
+        let .Some(colon_idx) = colon else {
+            continue
+        }
+
+        if eq_ignore_ascii_case(headers[line_start..colon_idx], "content-length") {
+            let val_str = std.text.from_utf8_slice(headers[colon_idx + 1..line_end]) catch {
+                std.Malformed { .. } => return .None
+            }
+            let trimmed = val_str.trim()
+            let parsed = std.num.parse_u64(trimmed) catch {
+                std.Malformed { .. } => return .None
+                std.Overflow { .. } => return .None
+            }
+            return .Some(parsed)
+        }
+    }
+    .None
+}
+
+/// Decodes one JSON-RPC 2.0 `Content-Length` framed message from `buf`.
+/// Parses `Content-Length:` case-insensitively and returns `.None` if the frame
+/// is incomplete or malformed.
+pub fn decode_frame(buf: [u8]) -> Option<FrameDecode> {
+    let .Some(header_end) = find_header_end(buf) else {
+        return .None
+    }
+    let .Some(content_len) = parse_content_length_header(buf[0..header_end]) else {
+        return .None
+    }
+    let body_start = header_end + 4
+    if buf.len() < body_start || buf.len() - body_start < content_len {
+        return .None
+    }
+    let body_end = body_start + content_len
+    let body = std.text.from_utf8_slice(buf[body_start..body_end]) catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(FrameDecode {
+        body,
+        next_offset: body_end,
+    })
+}
+
+// ============================================================================
+// 2. LSP Protocol Types
+// ============================================================================
+
+/// 0-indexed LSP document position.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub struct LspPosition {
+    pub line: u64,
+    pub character: u64,
+}
+
+/// Half-open 0-indexed LSP document range.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub struct LspRange {
+    pub start: LspPosition,
+    pub end: LspPosition,
+}
+
+/// LSP location pairing a document URI and range.
+@derive(std.Eq, std.Show, std.Json)
+pub struct LspLocation {
+    pub uri: str,
+    pub range: LspRange,
+}
+
+/// LSP diagnostic entry.
+@derive(std.Eq, std.Show, std.Json)
+pub struct LspDiagnostic {
+    pub range: LspRange,
+    pub severity: u64,
+    pub source: str,
+    pub message: str,
+}
+
+/// LSP hover response payload.
+@derive(std.Eq, std.Show, std.Json)
+pub struct LspHover {
+    pub contents: str,
+    pub range: Option<LspRange>,
+}
+
+/// LSP completion item.
+@derive(std.Eq, std.Show, std.Json)
+pub struct LspCompletionItem {
+    pub label: str,
+    pub detail: str,
+    pub insert_text: str,
+}
+
+// ============================================================================
+// 3. URI Helpers
+// ============================================================================
+
+/// Returns `true` if `uri` refers to a `.btempl` template file.
+pub fn is_btempl_uri(uri: str) -> bool {
+    uri.ends_with(".btempl")
+}
+
+/// Returns `true` if `uri` refers to a generated `*_templ.blood` file.
+pub fn is_generated_blood_uri(uri: str) -> bool {
+    uri.ends_with("_templ.blood")
+}
+
+/// Maps a `.btempl` URI (e.g. `file:///a/b.btempl`) to its generated Blood URI
+/// (`file:///a/b_templ.blood`). Non-`.btempl` URIs are returned unchanged.
+pub fn btempl_uri_to_blood_uri(uri: str) -> str {
+    if uri.ends_with(".btempl") {
+        let base_len = uri.len() - 7
+        let out = std.bytes.Bytes.with_capacity(base_len + 12)
+        out.push_str(uri[0..base_len])
+        out.push_str("_templ.blood")
+        std.bytes.Bytes.into_str(move out) ?? uri.clone()
+    } else {
+        uri.clone()
+    }
+}
+
+/// Maps a generated `*_templ.blood` URI (e.g. `file:///a/b_templ.blood`) back to
+/// its `.btempl` URI (`file:///a/b.btempl`). Other URIs are returned unchanged.
+pub fn blood_uri_to_btempl_uri(uri: str) -> str {
+    if uri.ends_with("_templ.blood") {
+        let base_len = uri.len() - 12
+        let out = std.bytes.Bytes.with_capacity(base_len + 7)
+        out.push_str(uri[0..base_len])
+        out.push_str(".btempl")
+        std.bytes.Bytes.into_str(move out) ?? uri.clone()
+    } else {
+        uri.clone()
+    }
+}
+
+// ============================================================================
+// 4. Proxy Session & Bidirectional Translation
+// ============================================================================
+
+/// Tracked open `.btempl` document with its latest generated Blood source and source map.
+pub struct OpenDoc {
+    pub btempl_uri: str,
+    pub blood_uri: str,
+    pub btempl_src: str,
+    pub blood_src: str,
+    pub source_map: btempl_cli.sourcemap.SourceMap,
+}
+
+/// Stateful bidirectional LSP proxy session tracking open `.btempl` documents.
+pub struct ProxySession {
+    pub docs: Map<str, OpenDoc>,
+    pub blood_to_btempl: Map<str, str>,
+}
+
+/// Outcome of synchronizing a `.btempl` document into the proxy session.
+@derive(std.Eq, std.Show)
+pub enum SyncOutcome {
+    Synced {
+        blood_uri: str,
+        blood_src: str,
+    },
+    ParseDiag {
+        btempl_uri: str,
+        diag: LspDiagnostic,
+    },
+}
+
+/// Creates a new empty `ProxySession`.
+pub fn ProxySession.new() -> ProxySession {
+    ProxySession {
+        docs: Map.new(),
+        blood_to_btempl: Map.new(),
+    }
+}
+
+priv fn span_to_lsp_range(span: btempl_cli.ast.Span) -> LspRange {
+    let start_line = if span.start.line > 0 { span.start.line - 1 } else { 0 }
+    let start_col = if span.start.col > 0 { span.start.col - 1 } else { 0 }
+    let end_line = if span.end.line > 0 { span.end.line - 1 } else { start_line }
+    let end_col = if span.end.col > 0 { span.end.col - 1 } else { start_col }
+    let final_end_line = if end_line < start_line { start_line } else { end_line }
+    let final_end_col = if final_end_line == start_line && end_col < start_col {
+        start_col
+    } else {
+        end_col
+    }
+    LspRange {
+        start: LspPosition {
+            line: start_line,
+            character: start_col,
+        },
+        end: LspPosition {
+            line: final_end_line,
+            character: final_end_col,
+        },
+    }
+}
+
+/// Compiles `text` for `btempl_uri` and updates session state.
+/// Returns `.Synced` with generated Blood URI and source on success, or `.ParseDiag`
+/// with a 0-indexed `LspDiagnostic` on parse failure.
+pub fn ProxySession.sync_document(
+    mut s: ProxySession,
+    btempl_uri: str,
+    text: str,
+) -> SyncOutcome {
+    let blood_uri = btempl_uri_to_blood_uri(btempl_uri)
+    let compiled: Option<btempl_cli.codegen.GeneratedFile> = try {
+        .Some(btempl_cli.codegen.compile_source(btempl_uri, text)?)
+    } catch {
+        btempl_cli.parser.ParseError { message, span, .. } => {
+            return .ParseDiag {
+                btempl_uri: btempl_uri.clone(),
+                diag: LspDiagnostic {
+                    range: span_to_lsp_range(span),
+                    severity: 1,
+                    source: "btempl",
+                    message,
+                },
+            }
+        }
+    }
+
+    let .Some(gen) = compiled else {
+        return .ParseDiag {
+            btempl_uri: btempl_uri.clone(),
+            diag: LspDiagnostic {
+                range: LspRange {
+                    start: LspPosition { line: 0, character: 0 },
+                    end: LspPosition { line: 0, character: 0 },
+                },
+                severity: 1,
+                source: "btempl",
+                message: "failed to compile template",
+            },
+        }
+    }
+
+    let blood_src_out = gen.code.clone()
+    let doc = OpenDoc {
+        btempl_uri: btempl_uri.clone(),
+        blood_uri: blood_uri.clone(),
+        btempl_src: text.clone(),
+        blood_src: gen.code,
+        source_map: gen.source_map,
+    }
+    s.docs.insert(btempl_uri.clone(), move doc)
+    s.blood_to_btempl.insert(blood_uri.clone(), btempl_uri.clone())
+
+    .Synced {
+        blood_uri,
+        blood_src: blood_src_out,
+    }
+}
+
+/// Closes a tracked `.btempl` document and returns the corresponding `*_templ.blood`
+/// URI to close on the downstream `blood lsp` server.
+pub fn ProxySession.close_document(mut s: ProxySession, btempl_uri: str) -> Option<str> {
+    let .Some(doc) = s.docs.remove(btempl_uri) else {
+        return .None
+    }
+    let _ = s.blood_to_btempl.remove(doc.blood_uri)
+    .Some(doc.blood_uri)
+}
+
+/// Translates a 0-indexed `.btempl` LSP position to the corresponding 0-indexed
+/// position in the generated `*_templ.blood` file.
+pub fn ProxySession.translate_pos_to_blood(
+    s: ProxySession,
+    btempl_uri: str,
+    pos: LspPosition,
+) -> Option<LspPosition> {
+    let .Some(doc) = s.docs.get_view(btempl_uri) else {
+        return .None
+    }
+    let .Some(mapped) = doc.source_map.src_to_gen(pos.line + 1, pos.character + 1) else {
+        return .None
+    }
+    .Some(LspPosition {
+        line: if mapped.line > 0 { mapped.line - 1 } else { 0 },
+        character: if mapped.col > 0 { mapped.col - 1 } else { 0 },
+    })
+}
+
+/// Translates a 0-indexed `*_templ.blood` LSP position back to the corresponding
+/// 0-indexed position in the `.btempl` source file.
+pub fn ProxySession.translate_pos_to_btempl(
+    s: ProxySession,
+    blood_uri: str,
+    pos: LspPosition,
+) -> Option<LspPosition> {
+    let .Some(btempl_uri) = s.blood_to_btempl.get_view(blood_uri) else {
+        return .None
+    }
+    let .Some(doc) = s.docs.get_view(btempl_uri) else {
+        return .None
+    }
+    let .Some(mapped) = doc.source_map.gen_to_src(pos.line + 1, pos.character + 1) else {
+        return .None
+    }
+    .Some(LspPosition {
+        line: if mapped.line > 0 { mapped.line - 1 } else { 0 },
+        character: if mapped.col > 0 { mapped.col - 1 } else { 0 },
+    })
+}
+
+/// Translates a 0-indexed `*_templ.blood` LSP range back to the corresponding
+/// 0-indexed range in the `.btempl` source file.
+pub fn ProxySession.translate_range_to_btempl(
+    s: ProxySession,
+    blood_uri: str,
+    range: LspRange,
+) -> Option<LspRange> {
+    let .Some(start) = s.translate_pos_to_btempl(blood_uri, range.start) else {
+        return .None
+    }
+    let end = match s.translate_pos_to_btempl(blood_uri, range.end) {
+        .Some(e) => e,
+        .None => {
+            if range.end.line == range.start.line && range.end.character >= range.start.character {
+                LspPosition {
+                    line: start.line,
+                    character: start.character + (range.end.character - range.start.character),
+                }
+            } else {
+                start
+            }
+        }
+    }
+    .Some(LspRange { start, end })
+}
+
+/// Translates `blood lsp` diagnostics for `blood_uri` back to the `.btempl` URI
+/// and `.btempl` coordinates (falling back to line 0, col 0 if a range is unmapped).
+pub fn ProxySession.translate_diagnostics(
+    s: ProxySession,
+    blood_uri: str,
+    diags: Vec<LspDiagnostic>,
+) -> (str, Vec<LspDiagnostic>) {
+    let btempl_uri: str = match s.blood_to_btempl.lookup(blood_uri) {
+        .Some(u) => u,
+        .None => blood_uri_to_btempl_uri(blood_uri),
+    }
+
+    let zero_range = LspRange {
+        start: LspPosition { line: 0, character: 0 },
+        end: LspPosition { line: 0, character: 0 },
+    }
+    let out: Vec<LspDiagnostic> = []
+    for i in 0..diags.len() {
+        let d = diags[i]
+        let mapped_range = s.translate_range_to_btempl(blood_uri, d.range) ?? zero_range
+        out.push(LspDiagnostic {
+            range: mapped_range,
+            severity: d.severity,
+            source: d.source.clone(),
+            message: d.message.clone(),
+        })
+    }
+    (btempl_uri, out)
+}
+
+/// Translates a `textDocument/hover` request from `.btempl` coordinates to `*_templ.blood`.
+pub fn ProxySession.translate_hover_request(
+    s: ProxySession,
+    btempl_uri: str,
+    pos: LspPosition,
+) -> Option<(str, LspPosition)> {
+    let .Some(doc) = s.docs.get_view(btempl_uri) else {
+        return .None
+    }
+    let .Some(gen_pos) = s.translate_pos_to_blood(btempl_uri, pos) else {
+        return .None
+    }
+    .Some((doc.blood_uri.clone(), gen_pos))
+}
+
+/// Translates a `textDocument/hover` response range from `*_templ.blood` back to `.btempl`.
+pub fn ProxySession.translate_hover_response(
+    s: ProxySession,
+    blood_uri: str,
+    hover: LspHover,
+) -> LspHover {
+    let mapped_range: Option<LspRange> = match hover.range {
+        .Some(r) => s.translate_range_to_btempl(blood_uri, r),
+        .None => .None,
+    }
+    LspHover {
+        contents: hover.contents.clone(),
+        range: mapped_range,
+    }
+}
+
+/// Translates a `textDocument/completion` request from `.btempl` coordinates to `*_templ.blood`.
+pub fn ProxySession.translate_completion_request(
+    s: ProxySession,
+    btempl_uri: str,
+    pos: LspPosition,
+) -> Option<(str, LspPosition)> {
+    let .Some(doc) = s.docs.get_view(btempl_uri) else {
+        return .None
+    }
+    let .Some(gen_pos) = s.translate_pos_to_blood(btempl_uri, pos) else {
+        return .None
+    }
+    .Some((doc.blood_uri.clone(), gen_pos))
+}
+
+/// Returns built-in btempl and HTMX completion items filtered by `prefix`.
+pub fn btempl_completions(prefix: str) -> Vec<LspCompletionItem> {
+    let all: Vec<LspCompletionItem> = [
+        LspCompletionItem {
+            label: "@raw",
+            detail: "Emit unescaped raw HTML expression",
+            insert_text: "@raw($0)",
+        },
+        LspCompletionItem {
+            label: "{ children... }",
+            detail: "Render nested child template slot",
+            insert_text: "{ children... }",
+        },
+        LspCompletionItem {
+            label: "hx-get",
+            detail: "HTMX: issue GET request to URL",
+            insert_text: "hx-get=\"$0\"",
+        },
+        LspCompletionItem {
+            label: "hx-post",
+            detail: "HTMX: issue POST request to URL",
+            insert_text: "hx-post=\"$0\"",
+        },
+        LspCompletionItem {
+            label: "hx-target",
+            detail: "HTMX: CSS selector for swap target",
+            insert_text: "hx-target=\"$0\"",
+        },
+        LspCompletionItem {
+            label: "hx-swap",
+            detail: "HTMX: swap strategy (innerHTML, outerHTML, beforeend, ...)",
+            insert_text: "hx-swap=\"$0\"",
+        },
+        LspCompletionItem {
+            label: "hx-trigger",
+            detail: "HTMX: event that triggers the request",
+            insert_text: "hx-trigger=\"$0\"",
+        },
+        LspCompletionItem {
+            label: "hx-boost",
+            detail: "HTMX: progressively enhance links and forms",
+            insert_text: "hx-boost=\"true\"",
+        },
+        LspCompletionItem {
+            label: "sse-connect",
+            detail: "HTMX SSE: connect to Server-Sent Events stream URL",
+            insert_text: "sse-connect=\"$0\"",
+        },
+        LspCompletionItem {
+            label: "sse-swap",
+            detail: "HTMX SSE: event name to swap into element",
+            insert_text: "sse-swap=\"$0\"",
+        },
+        LspCompletionItem {
+            label: "needs",
+            detail: "Blood capability requirements clause",
+            insert_text: "needs { $0 }",
+        },
+        LspCompletionItem {
+            label: "fails",
+            detail: "Blood typed error clause",
+            insert_text: "fails { $0 }",
+        },
+    ]
+
+    if prefix.is_empty() {
+        return all
+    }
+    let out: Vec<LspCompletionItem> = []
+    for i in 0..all.len() {
+        if all[i].label.starts_with(prefix) {
+            out.push(LspCompletionItem {
+                label: all[i].label.clone(),
+                detail: all[i].detail.clone(),
+                insert_text: all[i].insert_text.clone(),
+            })
+        }
+    }
+    out
+}
+
+/// Translates a `textDocument/definition` request from `.btempl` coordinates to `*_templ.blood`.
+pub fn ProxySession.translate_definition_request(
+    s: ProxySession,
+    btempl_uri: str,
+    pos: LspPosition,
+) -> Option<(str, LspPosition)> {
+    let .Some(doc) = s.docs.get_view(btempl_uri) else {
+        return .None
+    }
+    let .Some(gen_pos) = s.translate_pos_to_blood(btempl_uri, pos) else {
+        return .None
+    }
+    .Some((doc.blood_uri.clone(), gen_pos))
+}
+
+/// Translates `textDocument/definition` locations: any `*_templ.blood` location is
+/// mapped back to its `.btempl` URI and range, while external `.blood` locations
+/// are preserved untouched.
+pub fn ProxySession.translate_definition_response(
+    s: ProxySession,
+    locs: Vec<LspLocation>,
+) -> Vec<LspLocation> {
+    let out: Vec<LspLocation> = []
+    for i in 0..locs.len() {
+        let loc = locs[i]
+        if is_generated_blood_uri(loc.uri) {
+            let btempl_uri: str = match s.blood_to_btempl.lookup(loc.uri) {
+                .Some(u) => u,
+                .None => blood_uri_to_btempl_uri(loc.uri),
+            }
+            let mapped_range = s.translate_range_to_btempl(loc.uri, loc.range) ?? loc.range
+            out.push(LspLocation {
+                uri: btempl_uri,
+                range: mapped_range,
+            })
+        } else {
+            out.push(LspLocation {
+                uri: loc.uri.clone(),
+                range: loc.range,
+            })
+        }
+    }
+    out
+}
+
+// ============================================================================
+// 5. JSON-RPC Message Dispatch & Stdio Runner
+// ============================================================================
+
+priv fn raw_id_from_cursor(root: std.json.Cursor) -> Option<str> {
+    let id_cur = root.opt_field("id") catch {
+        std.json.Bad { .. } => return .None
+    }
+    let .Some(c) = id_cur else {
+        return .None
+    }
+    let raw_bytes = c.raw() catch {
+        std.json.Bad { .. } => return .None
+    }
+    let s = std.text.from_utf8_slice(raw_bytes) catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(s)
+}
+
+priv fn build_initialize_response(id_raw: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    let _ = try { w.field_raw("id", id_raw)? } catch { std.json.Bad { .. } => w.field_null("id") }
+    w.key("result")
+    w.begin_object()
+    w.key("capabilities")
+    w.begin_object()
+    w.field_u64("textDocumentSync", 1)
+    w.field_bool("hoverProvider", true)
+    w.key("completionProvider")
+    w.begin_object()
+    w.key("triggerCharacters")
+    w.begin_array()
+    w.str("@")
+    w.str("{")
+    w.str("-")
+    w.end_array()
+    w.end_object()
+    w.field_bool("definitionProvider", true)
+    w.end_object()
+    w.key("serverInfo")
+    w.begin_object()
+    w.field_str("name", "btempl-lsp")
+    w.field_str("version", btempl.VERSION)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn build_null_response(id_raw: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    let _ = try { w.field_raw("id", id_raw)? } catch { std.json.Bad { .. } => w.field_null("id") }
+    w.field_null("result")
+    w.end_object()
+    w.finish()
+}
+
+priv fn build_json_response<T: std.Json>(id_raw: str, result: T) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    let _ = try { w.field_raw("id", id_raw)? } catch { std.json.Bad { .. } => w.field_null("id") }
+    w.field("result", result)
+    w.end_object()
+    w.finish()
+}
+
+priv fn build_publish_diagnostics(uri: str, diags: Vec<LspDiagnostic>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_str("method", "textDocument/publishDiagnostics")
+    w.key("params")
+    w.begin_object()
+    w.field_str("uri", uri)
+    w.field("diagnostics", diags)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn build_did_open_notification(blood_uri: str, version: u64, blood_src: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_str("method", "textDocument/didOpen")
+    w.key("params")
+    w.begin_object()
+    w.key("textDocument")
+    w.begin_object()
+    w.field_str("uri", blood_uri)
+    w.field_str("languageId", "blood")
+    w.field_u64("version", version)
+    w.field_str("text", blood_src)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn build_did_change_notification(blood_uri: str, version: u64, blood_src: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_str("method", "textDocument/didChange")
+    w.key("params")
+    w.begin_object()
+    w.key("textDocument")
+    w.begin_object()
+    w.field_str("uri", blood_uri)
+    w.field_u64("version", version)
+    w.end_object()
+    w.key("contentChanges")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("text", blood_src)
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn build_did_close_notification(blood_uri: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_str("method", "textDocument/didClose")
+    w.key("params")
+    w.begin_object()
+    w.key("textDocument")
+    w.begin_object()
+    w.field_str("uri", blood_uri)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn build_position_request(
+    id_raw: Option<str>,
+    method: str,
+    blood_uri: str,
+    pos: LspPosition,
+) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    match id_raw {
+        .Some(id) => {
+            let _ = try { w.field_raw("id", id)? } catch { std.json.Bad { .. } => w.field_null("id") }
+        }
+        .None => {}
+    }
+    w.field_str("method", method)
+    w.key("params")
+    w.begin_object()
+    w.key("textDocument")
+    w.begin_object()
+    w.field_str("uri", blood_uri)
+    w.end_object()
+    w.field("position", pos)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn extract_uri_and_pos(params: std.json.Cursor) -> Option<(str, LspPosition)> {
+    try {
+        let td = params.field("textDocument")?
+        let uri = td.field("uri")?.as_str()?
+        let pos_cur = params.field("position")?
+        let line = pos_cur.field("line")?.as_u64()?
+        let character = pos_cur.field("character")?.as_u64()?
+        .Some((uri, LspPosition { line, character }))
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// Processes a single JSON-RPC 2.0 client message and returns the list of
+/// outgoing JSON-RPC messages (either direct client responses/diagnostics or
+/// rewritten requests/notifications targeting `*_templ.blood`).
+pub fn ProxySession.handle_client_message(
+    mut s: ProxySession,
+    json_msg: str,
+) -> Vec<str> {
+    let root = std.json.Cursor.new(json_msg)
+    let method_opt = root.opt_str("method") catch {
+        std.json.Bad { .. } => .None
+    }
+    let .Some(method) = method_opt else {
+        return []
+    }
+    let id_raw = raw_id_from_cursor(root)
+
+    if method == "initialize" {
+        let id = id_raw ?? "null"
+        return [build_initialize_response(id)]
+    }
+
+    if method == "shutdown" {
+        let id = id_raw ?? "null"
+        return [build_null_response(id)]
+    }
+
+    if method == "initialized" || method == "exit" {
+        return []
+    }
+
+    let params_opt = root.opt_field("params") catch {
+        std.json.Bad { .. } => .None
+    }
+    let .Some(params) = params_opt else {
+        return []
+    }
+
+    if method == "textDocument/didOpen" {
+        let parsed: Option<(str, u64, str)> = try {
+            let td = params.field("textDocument")?
+            let uri = td.field("uri")?.as_str()?
+            let ver = td.u64_or("version", 1)?
+            let text = td.field("text")?.as_str()?
+            .Some((uri, ver, text))
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        let .Some((uri, ver, text)) = parsed else {
+            return []
+        }
+        if !is_btempl_uri(uri) {
+            return [json_msg.clone()]
+        }
+        return match s.sync_document(uri, text) {
+            .Synced { blood_uri, blood_src } => {
+                [build_did_open_notification(blood_uri, ver, blood_src)]
+            }
+            .ParseDiag { btempl_uri, diag } => {
+                [build_publish_diagnostics(btempl_uri, [diag])]
+            }
+        }
+    }
+
+    if method == "textDocument/didChange" {
+        let parsed: Option<(str, u64, str)> = try {
+            let td = params.field("textDocument")?
+            let uri = td.field("uri")?.as_str()?
+            let ver = td.u64_or("version", 1)?
+            let changes = params.field("contentChanges")?
+            let first = changes.index(0)?
+            let text = first.field("text")?.as_str()?
+            .Some((uri, ver, text))
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        let .Some((uri, ver, text)) = parsed else {
+            return []
+        }
+        if !is_btempl_uri(uri) {
+            return [json_msg.clone()]
+        }
+        return match s.sync_document(uri, text) {
+            .Synced { blood_uri, blood_src } => {
+                [build_did_change_notification(blood_uri, ver, blood_src)]
+            }
+            .ParseDiag { btempl_uri, diag } => {
+                [build_publish_diagnostics(btempl_uri, [diag])]
+            }
+        }
+    }
+
+    if method == "textDocument/didClose" {
+        let uri_opt: Option<str> = try {
+            let td = params.field("textDocument")?
+            .Some(td.field("uri")?.as_str()?)
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        let .Some(uri) = uri_opt else {
+            return []
+        }
+        if !is_btempl_uri(uri) {
+            return [json_msg.clone()]
+        }
+        return match s.close_document(uri) {
+            .Some(blood_uri) => [build_did_close_notification(blood_uri)],
+            .None => [],
+        }
+    }
+
+    if method == "textDocument/hover" {
+        let .Some((uri, pos)) = extract_uri_and_pos(params) else {
+            return []
+        }
+        if !is_btempl_uri(uri) {
+            return [json_msg.clone()]
+        }
+        return match s.translate_hover_request(uri, pos) {
+            .Some((blood_uri, gen_pos)) => {
+                [build_position_request(id_raw, method, blood_uri, gen_pos)]
+            }
+            .None => {
+                match id_raw {
+                    .Some(id) => [build_null_response(id)],
+                    .None => [],
+                }
+            }
+        }
+    }
+
+    if method == "textDocument/completion" {
+        let .Some((uri, pos)) = extract_uri_and_pos(params) else {
+            return []
+        }
+        if !is_btempl_uri(uri) {
+            return [json_msg.clone()]
+        }
+        return match s.translate_completion_request(uri, pos) {
+            .Some((blood_uri, gen_pos)) => {
+                [build_position_request(id_raw, method, blood_uri, gen_pos)]
+            }
+            .None => {
+                match id_raw {
+                    .Some(id) => [build_json_response(id, btempl_completions(""))],
+                    .None => [],
+                }
+            }
+        }
+    }
+
+    if method == "textDocument/definition" {
+        let .Some((uri, pos)) = extract_uri_and_pos(params) else {
+            return []
+        }
+        if !is_btempl_uri(uri) {
+            return [json_msg.clone()]
+        }
+        return match s.translate_definition_request(uri, pos) {
+            .Some((blood_uri, gen_pos)) => {
+                [build_position_request(id_raw, method, blood_uri, gen_pos)]
+            }
+            .None => {
+                match id_raw {
+                    .Some(id) => {
+                        let empty_locs: Vec<LspLocation> = []
+                        [build_json_response(id, empty_locs)]
+                    }
+                    .None => [],
+                }
+            }
+        }
+    }
+
+    [json_msg.clone()]
+}
+
+priv fn is_exit_message(json_msg: str) -> bool {
+    let root = std.json.Cursor.new(json_msg)
+    let method_opt = root.opt_str("method") catch {
+        std.json.Bad { .. } => .None
+    }
+    match method_opt {
+        .Some(m) => m == "exit",
+        .None => false,
+    }
+}
+
+priv fn drop_prefix(mut buf: std.bytes.Bytes, count: u64) {
+    if count == 0 {
+        return
+    }
+    if count >= buf.len() {
+        buf.clear()
+        return
+    }
+    let remaining = std.bytes.Bytes.with_capacity(buf.len() - count)
+    remaining.push_bytes(buf.view_of()[count..buf.len()])
+    buf = remaining
+}
+
+/// Runs the JSON-RPC 2.0 Content-Length framed LSP proxy loop over `std.sys.Stdio`
+/// until EOF or an `exit` notification.
+pub fn run_stdio(blood_cmd: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let _ = blood_cmd
+    let session = ProxySession.new()
+    let buf = std.bytes.Bytes.new()
+
+    while true {
+        let n = std.sys.Stdio.read_in(mut buf)?
+        if n == 0 {
+            break
+        }
+
+        while true {
+            let decoded = decode_frame(buf.view_of())
+            let .Some(frame) = decoded else {
+                break
+            }
+            drop_prefix(mut buf, frame.next_offset)
+
+            if is_exit_message(frame.body) {
+                return 0
+            }
+
+            let responses = session.handle_client_message(frame.body)
+            for i in 0..responses.len() {
+                std.sys.Stdio.write_out(encode_frame(responses[i]))?
+            }
+        }
+    }
+
+    0
+}

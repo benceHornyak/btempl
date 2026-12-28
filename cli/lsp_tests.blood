@@ -1,0 +1,413 @@
+namespace btempl_cli.lsp
+
+// ============================================================================
+// 1. JSON-RPC 2.0 Content-Length framing tests
+// ============================================================================
+
+test "lsp: encode_frame and decode_frame round-trip, partial, multi-frame, case-insensitive" {
+    let payload1 = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}"
+    let payload2 = "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}"
+
+    let framed1 = encode_frame(payload1)
+    assert framed1.starts_with("Content-Length: ")
+    assert framed1.ends_with(payload1)
+
+    // Exact single frame decode.
+    let dec1 = decode_frame(framed1)
+    assert dec1 == .Some(FrameDecode {
+        body: payload1.clone(),
+        next_offset: framed1.len(),
+    })
+
+    // Partial header and partial body must return .None.
+    assert decode_frame("Content-Length: 42\r\n") == .None
+    assert decode_frame("Content-Length: 10\r\n\r\nhello") == .None
+
+    // Back-to-back multi-frame buffer.
+    let framed2 = encode_frame(payload2)
+    let combined = std.bytes.Bytes.new()
+    combined.push_str(framed1)
+    combined.push_str(framed2)
+
+    let first = decode_frame(combined.view_of())
+    assert first == .Some(FrameDecode {
+        body: payload1,
+        next_offset: framed1.len(),
+    })
+    let .Some(f1) = first else {
+        assert false
+        return
+    }
+    let second = decode_frame(combined.view_of()[f1.next_offset..combined.len()])
+    assert second == .Some(FrameDecode {
+        body: payload2,
+        next_offset: framed2.len(),
+    })
+
+    // Case-insensitive `content-length` header with extra header line.
+    let lower_frame = "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\ncontent-length: 11\r\n\r\n{\"ok\":true}"
+    let lower_dec = decode_frame(lower_frame)
+    assert lower_dec == .Some(FrameDecode {
+        body: "{\"ok\":true}",
+        next_offset: lower_frame.len(),
+    })
+}
+
+// ============================================================================
+// 2. URI helper tests
+// ============================================================================
+
+test "lsp: URI conversion and classification helpers" {
+    let btempl_uri = "file:///workspace/views/home.btempl"
+    let blood_uri = "file:///workspace/views/home_templ.blood"
+    let plain_blood_uri = "file:///workspace/app/models.blood"
+
+    assert is_btempl_uri(btempl_uri)
+    assert !is_btempl_uri(blood_uri)
+    assert !is_btempl_uri(plain_blood_uri)
+
+    assert is_generated_blood_uri(blood_uri)
+    assert !is_generated_blood_uri(btempl_uri)
+    assert !is_generated_blood_uri(plain_blood_uri)
+
+    assert btempl_uri_to_blood_uri(btempl_uri) == blood_uri
+    assert btempl_uri_to_blood_uri(plain_blood_uri) == plain_blood_uri
+
+    assert blood_uri_to_btempl_uri(blood_uri) == btempl_uri
+    assert blood_uri_to_btempl_uri(plain_blood_uri) == plain_blood_uri
+}
+
+// ============================================================================
+// 3. sync_document valid and invalid templates
+// ============================================================================
+
+test "lsp: sync_document compiles valid template and emits 0-indexed ParseDiag on error" {
+    let session = ProxySession.new()
+    let uri = "file:///app/views/card.btempl"
+    let valid_src = "namespace app.views\n\npub templ Card(title: str) {\n    <h1>{ title }</h1>\n}\n"
+
+    let ok_res = session.sync_document(uri, valid_src)
+    match ok_res {
+        .Synced { blood_uri, blood_src } => {
+            assert blood_uri == "file:///app/views/card_templ.blood"
+            assert blood_src.contains("pub fn Card(")
+            assert blood_src.contains("title")
+        }
+        .ParseDiag { .. } => assert false
+    }
+    assert session.docs.contains(uri)
+    assert session.blood_to_btempl.contains("file:///app/views/card_templ.blood")
+
+    // Invalid template: mismatched closing tag on line 4 (0-indexed line 3).
+    let bad_uri = "file:///app/views/broken.btempl"
+    let bad_src = "namespace app.views\n\npub templ Broken() {\n    <div><span>oops</div>\n}\n"
+    let err_res = session.sync_document(bad_uri, bad_src)
+    match err_res {
+        .Synced { .. } => assert false
+        .ParseDiag { btempl_uri, diag } => {
+            assert btempl_uri == bad_uri
+            assert diag.severity == 1
+            assert diag.source == "btempl"
+            assert diag.range.start.line == 3
+            assert diag.range.start.character > 0
+            assert !diag.message.is_empty()
+        }
+    }
+
+    // Closing tracked document removes it and returns generated blood_uri.
+    let closed = session.close_document(uri)
+    assert closed == .Some("file:///app/views/card_templ.blood")
+    assert !session.docs.contains(uri)
+    assert session.close_document(uri) == .None
+}
+
+// ============================================================================
+// 4. Bidirectional diagnostics translation
+// ============================================================================
+
+test "lsp: translate_diagnostics maps generated blood expression back to exact btempl line and col" {
+    let session = ProxySession.new()
+    let btempl_uri = "file:///app/views/profile.btempl"
+    // Line 0: namespace app.views
+    // Line 1: (empty)
+    // Line 2: pub templ Profile(user_name: str) {
+    // Line 3:     <p>{ user_name }</p>
+    //            0123456789^  col 9 is 'u' of `user_name`
+    let src = "namespace app.views\n\npub templ Profile(user_name: str) {\n    <p>{ user_name }</p>\n}\n"
+
+    let blood_uri = match session.sync_document(btempl_uri, src) {
+        .Synced { blood_uri, .. } => blood_uri
+        .ParseDiag { .. } => {
+            assert false
+            ""
+        }
+    }
+
+    // Locate `user_name` expression start in `.btempl` (0-indexed: line 3, col 9).
+    let btempl_expr_start = LspPosition { line: 3, character: 9 }
+    let btempl_expr_end = LspPosition { line: 3, character: 18 }
+
+    // Forward-translate to `*_templ.blood` to simulate where `blood lsp` reports a type error.
+    let .Some(gen_start) = session.translate_pos_to_blood(btempl_uri, btempl_expr_start) else {
+        assert false
+        return
+    }
+    let .Some(gen_end) = session.translate_pos_to_blood(btempl_uri, btempl_expr_end) else {
+        assert false
+        return
+    }
+    assert gen_start.line > 3
+
+    let blood_diag = LspDiagnostic {
+        range: LspRange {
+            start: gen_start,
+            end: gen_end,
+        },
+        severity: 1,
+        source: "blood",
+        message: "unknown identifier `user_name`",
+    }
+
+    let (mapped_uri, mapped_diags) = session.translate_diagnostics(blood_uri, [blood_diag])
+    assert mapped_uri == btempl_uri
+    assert mapped_diags.len() == 1
+    assert mapped_diags[0].range.start == btempl_expr_start
+    assert mapped_diags[0].range.end == btempl_expr_end
+    assert mapped_diags[0].message == "unknown identifier `user_name`"
+
+    // Unmapped diagnostic line falls back cleanly to (0, 0)..(0, 0).
+    let unmapped_diag = LspDiagnostic {
+        range: LspRange {
+            start: LspPosition { line: 999, character: 0 },
+            end: LspPosition { line: 999, character: 5 },
+        },
+        severity: 2,
+        source: "blood",
+        message: "unmapped warning",
+    }
+    let (_, fallback_diags) = session.translate_diagnostics(blood_uri, [unmapped_diag])
+    assert fallback_diags.len() == 1
+    assert fallback_diags[0].range == LspRange {
+        start: LspPosition { line: 0, character: 0 },
+        end: LspPosition { line: 0, character: 0 },
+    }
+}
+
+// ============================================================================
+// 5. Bidirectional hover request + response translation
+// ============================================================================
+
+test "lsp: translate_hover_request and translate_hover_response round-trip range" {
+    let session = ProxySession.new()
+    let btempl_uri = "file:///app/views/greeting.btempl"
+    let src = "namespace app.views\n\npub templ Greeting(name: str) {\n    <h1>{ name }</h1>\n}\n"
+
+    let _ = session.sync_document(btempl_uri, src)
+
+    // `name` in `<h1>{ name }</h1>` starts at line 3, col 10 (0-indexed).
+    let hover_pos = LspPosition { line: 3, character: 10 }
+    let hover_end = LspPosition { line: 3, character: 14 }
+
+    let .Some((blood_uri, gen_pos)) = session.translate_hover_request(btempl_uri, hover_pos) else {
+        assert false
+        return
+    }
+    assert blood_uri == "file:///app/views/greeting_templ.blood"
+
+    let .Some(gen_end) = session.translate_pos_to_blood(btempl_uri, hover_end) else {
+        assert false
+        return
+    }
+
+    let blood_hover = LspHover {
+        contents: "name: str",
+        range: .Some(LspRange {
+            start: gen_pos,
+            end: gen_end,
+        }),
+    }
+
+    let mapped_hover = session.translate_hover_response(blood_uri, blood_hover)
+    assert mapped_hover.contents == "name: str"
+    assert mapped_hover.range == .Some(LspRange {
+        start: hover_pos,
+        end: hover_end,
+    })
+}
+
+// ============================================================================
+// 6. Bidirectional completion request translation + btempl_completions filtering
+// ============================================================================
+
+test "lsp: translate_completion_request and btempl_completions prefix filtering" {
+    let session = ProxySession.new()
+    let btempl_uri = "file:///app/views/form.btempl"
+    let src = "namespace app.views\n\npub templ Form(action: str) {\n    <form>{ action }</form>\n}\n"
+    let _ = session.sync_document(btempl_uri, src)
+
+    let comp_pos = LspPosition { line: 3, character: 12 }
+    let .Some((blood_uri, gen_pos)) = session.translate_completion_request(btempl_uri, comp_pos) else {
+        assert false
+        return
+    }
+    assert blood_uri == "file:///app/views/form_templ.blood"
+    assert gen_pos.line > 0
+
+    // Prefix "hx-" returns all 6 HTMX hx-* attributes.
+    let hx_items = btempl_completions("hx-")
+    assert hx_items.len() == 6
+    for i in 0..hx_items.len() {
+        assert hx_items[i].label.starts_with("hx-")
+    }
+
+    // Prefix "@" returns `@raw`.
+    let at_items = btempl_completions("@")
+    assert at_items.len() == 1
+    assert at_items[0].label == "@raw"
+
+    // Prefix "sse-" returns SSE attributes.
+    let sse_items = btempl_completions("sse-")
+    assert sse_items.len() == 2
+
+    // Empty prefix returns all built-in btempl & HTMX completions.
+    let all_items = btempl_completions("")
+    assert all_items.len() == 12
+}
+
+// ============================================================================
+// 7. Bidirectional go-to-definition request + response translation
+// ============================================================================
+
+test "lsp: translate_definition_request and response preserves external .blood and maps local _templ.blood" {
+    let session = ProxySession.new()
+    let btempl_uri = "file:///app/views/item.btempl"
+    let src = "namespace app.views\n\npub templ Item(label: str) {\n    <span>{ label }</span>\n}\n"
+    let _ = session.sync_document(btempl_uri, src)
+
+    // Expression `label` on line 3, col 12.
+    let use_pos = LspPosition { line: 3, character: 12 }
+    let .Some((blood_uri, gen_use_pos)) = session.translate_definition_request(btempl_uri, use_pos) else {
+        assert false
+        return
+    }
+    assert blood_uri == "file:///app/views/item_templ.blood"
+    assert gen_use_pos.line > 0
+
+    // Parameter `label` on line 2, col 15..20 in `.btempl`.
+    let param_start = LspPosition { line: 2, character: 15 }
+    let param_end = LspPosition { line: 2, character: 20 }
+    let .Some(gen_param_start) = session.translate_pos_to_blood(btempl_uri, param_start) else {
+        assert false
+        return
+    }
+    let .Some(gen_param_end) = session.translate_pos_to_blood(btempl_uri, param_end) else {
+        assert false
+        return
+    }
+
+    let local_loc = LspLocation {
+        uri: blood_uri,
+        range: LspRange {
+            start: gen_param_start,
+            end: gen_param_end,
+        },
+    }
+    let external_loc = LspLocation {
+        uri: "file:///app/models.blood",
+        range: LspRange {
+            start: LspPosition { line: 10, character: 4 },
+            end: LspPosition { line: 10, character: 16 },
+        },
+    }
+
+    let translated = session.translate_definition_response([local_loc, external_loc.clone()])
+    assert translated.len() == 2
+
+    // Template-local definition maps back to `.btempl` URI and exact param range.
+    assert translated[0].uri == btempl_uri
+    assert translated[0].range.start == param_start
+    assert translated[0].range.end == param_end
+
+    // External `.blood` definition is preserved untouched.
+    assert translated[1] == external_loc
+}
+
+// ============================================================================
+// 8. handle_client_message JSON-RPC round-trip & run_stdio capture test
+// ============================================================================
+
+test "lsp: handle_client_message initialize, didOpen, and hover JSON-RPC round-trip" {
+    let session = ProxySession.new()
+
+    // 1) initialize
+    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
+    let init_out = session.handle_client_message(init_req)
+    assert init_out.len() == 1
+    let init_cur = std.json.Cursor.new(init_out[0])
+    assert (init_cur.field("id")?.as_u64()?) == 1
+    let caps = init_cur.field("result")?.field("capabilities")?
+    assert (caps.field("hoverProvider")?.as_bool()?) == true
+    assert (caps.field("definitionProvider")?.as_bool()?) == true
+    assert (caps.field("textDocumentSync")?.as_u64()?) == 1
+
+    // 2) textDocument/didOpen for a `.btempl` document
+    let did_open = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///app/views/hello.btempl\",\"languageId\":\"btempl\",\"version\":1,\"text\":\"namespace app.views\\n\\npub templ Hello(who: str) {\\n    <h1>{ who }</h1>\\n}\\n\"}}}"
+    let open_out = session.handle_client_message(did_open)
+    assert open_out.len() == 1
+    let open_cur = std.json.Cursor.new(open_out[0])
+    assert (open_cur.field("method")?.as_str()?) == "textDocument/didOpen"
+    let open_td = open_cur.field("params")?.field("textDocument")?
+    assert (open_td.field("uri")?.as_str()?) == "file:///app/views/hello_templ.blood"
+    assert (open_td.field("languageId")?.as_str()?) == "blood"
+    assert (open_td.field("text")?.as_str()?).contains("pub fn Hello(")
+
+    // 3) textDocument/hover on `who` (line 3, col 10) rewrites to `hello_templ.blood`
+    let hover_req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///app/views/hello.btempl\"},\"position\":{\"line\":3,\"character\":10}}}"
+    let hover_out = session.handle_client_message(hover_req)
+    assert hover_out.len() == 1
+    let hover_cur = std.json.Cursor.new(hover_out[0])
+    assert (hover_cur.field("id")?.as_u64()?) == 2
+    assert (hover_cur.field("method")?.as_str()?) == "textDocument/hover"
+    let hover_params = hover_cur.field("params")?
+    assert (hover_params.field("textDocument")?.field("uri")?.as_str()?) == "file:///app/views/hello_templ.blood"
+    let gen_line = hover_params.field("position")?.field("line")?.as_u64()?
+    assert gen_line > 3
+
+    // Verify the rewritten position maps back to (3, 10) in `.btempl`.
+    let gen_char = hover_params.field("position")?.field("character")?.as_u64()?
+    let back = session.translate_pos_to_btempl(
+        "file:///app/views/hello_templ.blood",
+        LspPosition { line: gen_line, character: gen_char },
+    )
+    assert back == .Some(LspPosition { line: 3, character: 10 })
+
+    // 4) shutdown
+    let shutdown_req = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}"
+    let shutdown_out = session.handle_client_message(shutdown_req)
+    assert shutdown_out.len() == 1
+    assert shutdown_out[0].contains("\"result\":null")
+}
+
+test "lsp: run_stdio processes framed initialize and exit over captured stdio" {
+    provide { std.sys.Stdio.Capture } {
+        let init_msg = encode_frame("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"initialize\",\"params\":{}}")
+        let exit_msg = encode_frame("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
+        let input = std.bytes.Bytes.new()
+        input.push_str(init_msg)
+        input.push_str(exit_msg)
+        std.sys.Stdio.Capture.feed(input.view_of())
+
+        let rc = run_stdio("blood")?
+        assert rc == 0
+
+        let out_bytes = std.sys.Stdio.Capture.stdout_bytes()
+        let decoded = decode_frame(out_bytes.view_of())
+        let .Some(frame) = decoded else {
+            assert false
+            return
+        }
+        let cur = std.json.Cursor.new(frame.body)
+        assert (cur.field("id")?.as_u64()?) == 7
+        assert (cur.field("result")?.field("serverInfo")?.field("name")?.as_str()?) == "btempl-lsp"
+    }
+}

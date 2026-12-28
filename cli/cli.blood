@@ -253,8 +253,7 @@ pub fn run_command(cmd: Command) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.
             0
         }
         .Lsp { blood_cmd } => {
-            std.sys.Stdio.write_out("btempl lsp: ready (blood-cmd=${blood_cmd})\n")?
-            0
+            btempl_cli.lsp.run_stdio(blood_cmd)?
         }
         .Fmt { path, check_only, to_stdout } => {
             run_fmt(path, check_only, to_stdout)?
