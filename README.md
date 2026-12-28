@@ -4,7 +4,7 @@
 
 Templates live in `.btempl` files and compile ahead-of-time into idiomatic, type-checked `*_templ.blood` source files with static HTML coalescing, context-aware XSS escaping, and first-class Blood `needs` / `fails` / `provide` integration.
 
-[Docs Site](./docs/) · [Benchmarks](./BENCHMARKS.md) · [Agent Skill](./skills/btempl/SKILL.md) · [Go `templ` Ports](./examples/templ-ports/) · [MIT License](./LICENSE)
+[Docs Site](./docs/) · [Benchmarks](./BENCHMARKS.md) · [VS Code Extension](./editors/vscode/) · [Agent Skill](./skills/btempl/SKILL.md) · [Go `templ` Ports](./examples/templ-ports/) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
 
 ---
 
@@ -35,6 +35,20 @@ On Apple M4 (`darwin/arm64`, Blood `0.0.23 -O3` vs Go `1.26.0` + `github.com/a-h
 | **`conduit-go-htmx`** (20 articles × 3 tags) | **6,021.0 ns** (0 allocs, 0 B) | 19,239.9 ns (564 allocs, 14,028 B) | **3.20× faster** |
 
 See [BENCHMARKS.md](./BENCHMARKS.md) for full methodology, all 12 benchmarks × 10 samples, and reproduction commands.
+
+---
+
+## How `btempl` Compares to Blood's `pkg/html`
+
+Blood ships with a built-in `pkg/html` library designed for low-level HTML construction and parsing — `html"..."` string interpolators, WHATWG entity decoding, sealed HTML types, and programmatic `Buffer`/`Tag` builders.
+
+`btempl` builds a full Go-`templ`-style component language and developer toolchain on top of Blood:
+
+- **`.btempl` component files** with native HTML syntax, `@Component(...) { children... }` layout slots, and interleaved Blood `if`/`for`/`match`/`let` control flow.
+- **Ahead-of-time static HTML coalescing** into zero-GC, type-checked `*_templ.blood` functions with automatic context-aware XSS/URL/JS/CSS escaping.
+- **First-class developer tooling**: `btempl fmt` canonical formatting, `--watch --proxy` SSE live-reload dev server, and a bidirectional `btempl lsp` proxy over `blood lsp`.
+
+Use `pkg/html` when you need low-level HTML parsing, entity decoding, or small inline snippets in `.blood` files; use `btempl` when building HTML views, layouts, and HTMX-driven web UIs.
 
 ---
 
@@ -282,6 +296,10 @@ The `examples/htmx-app` demo showcases idiomatic `btempl` + HTMX architecture in
 
 - **Docs Site**: [`docs/`](./docs/)
 - **Benchmarks**: [`BENCHMARKS.md`](./BENCHMARKS.md)
+- **VS Code Extension**: [`editors/vscode/`](./editors/vscode/)
 - **Agent Skill**: [`skills/btempl/SKILL.md`](./skills/btempl/SKILL.md)
 - **Go `templ` Benchmark Ports**: [`examples/templ-ports/`](./examples/templ-ports/)
+- **Changelog**: [`CHANGELOG.md`](./CHANGELOG.md)
+- **Contributing**: [`CONTRIBUTING.md`](./CONTRIBUTING.md)
+- **Security Policy**: [`SECURITY.md`](./SECURITY.md)
 - **License**: MIT — see [`LICENSE`](./LICENSE)
