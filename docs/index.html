@@ -1,196 +1,166 @@
-<!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<!doctype html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>btempl v1.0 — Type-Safe, Zero-GC HTML Templating for Blood</title>
-  <meta name="description" content="btempl compiles .btempl HTML templates ahead-of-time into zero-GC Blood code. 2.4x-6.35x faster than Go a-h/templ with 0 allocs/op and a caps: [] runtime.">
+  <meta name="theme-color" content="#0a0a0a">
+  <title>btempl v1.0 — Zero-GC HTML templating in pure Blood</title>
+  <meta name="description" content="Compile .btempl templates to type-checked Blood functions. Explore generated code, configure your workspace, and compare rendering benchmarks with Go a-h/templ.">
+  <link rel="icon" href="./mark.svg">
   <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
 </head>
-<body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <button id="menu-toggle" class="icon-btn mobile-only" aria-label="Toggle navigation" aria-expanded="false">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-      </button>
-      <a href="#top" class="brand">
-        <span class="brand-mark">&lt;b/&gt;</span>
-        <span class="brand-name">btempl</span>
-        <span class="version-pill">v1.0.0</span>
-      </a>
-      <nav class="topbar-links" aria-label="Quick links">
-        <a href="#quickstart">Quickstart</a>
-        <a href="#syntax">Syntax</a>
-        <a href="#security">Runtime</a>
+<body id="top">
+  <a class="skip" href="#quickstart">Skip to documentation</a>
+  <header>
+    <div class="wrap bar">
+      <a class="logo" href="#top"><img src="./mark.svg" alt="" width="34" height="34">btempl</a>
+      <button id="menu" aria-expanded="false" aria-controls="main-nav" aria-label="Toggle navigation"><span></span></button>
+      <nav aria-label="Main" id="main-nav">
+        <a href="#explorer">Examples</a>
+        <a href="#quickstart" class="docs-link">Documentation</a>
         <a href="#benchmarks">Benchmarks</a>
+        <a href="https://github.com/benceHornyak/btempl/blob/main/skills/btempl/SKILL.md">Agent skill ↗</a>
       </nav>
-      <div class="topbar-actions">
-        <button id="theme-toggle" class="icon-btn" aria-label="Toggle color theme" title="Toggle light/dark theme">
-          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
-          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-        </button>
-      </div>
+      <a class="github" href="https://github.com/benceHornyak/btempl" aria-label="btempl on GitHub">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .4a12 12 0 0 0-3.8 23.4c.6.1.82-.26.82-.58v-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.21.08 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.5.99.11-.78.42-1.31.76-1.61-2.67-.3-5.48-1.33-5.48-5.93 0-1.31.47-2.38 1.24-3.22-.12-.31-.54-1.53.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.65.24 2.87.12 3.18a4.62 4.62 0 0 1 1.24 3.22c0 4.61-2.82 5.62-5.5 5.92.43.37.82 1.1.82 2.23v3.31c0 .32.22.69.83.57A12 12 0 0 0 12 .4Z"/></svg>
+        <span>GitHub ↗</span>
+      </a>
     </div>
   </header>
-
-  <div class="layout">
-    <aside id="sidebar" class="sidebar" aria-label="Documentation sections">
-      <div class="sidebar-group">
-        <div class="sidebar-heading">Getting Started</div>
-        <a class="nav-link active" href="#top">Overview</a>
-        <a class="nav-link" href="#quickstart">Quickstart</a>
-      </div>
-      <div class="sidebar-group">
-        <div class="sidebar-heading">Language &amp; Runtime</div>
-        <a class="nav-link" href="#syntax">Template Syntax Reference</a>
-        <a class="nav-link" href="#security">Security &amp; Zero-GC Runtime</a>
-        <a class="nav-link" href="#testing">Deterministic Testing</a>
-      </div>
-      <div class="sidebar-group">
-        <div class="sidebar-heading">Tooling &amp; Performance</div>
-        <a class="nav-link" href="#tooling">CLI, Watch, Proxy &amp; LSP</a>
-        <a class="nav-link" href="#benchmarks">Benchmarks (vs Go templ)</a>
-      </div>
-    </aside>
-
-    <main id="top" class="content">
-      <!-- HERO -->
-      <section class="hero">
-        <div class="hero-eyebrow">
-          <span class="badge badge-accent">btempl v1.0</span>
-          <span class="badge">Pure Blood 0.0.23</span>
-          <span class="badge">Zero-GC Streaming</span>
+  <main class="wrap">
+    <div class="hero">
+      <div class="intro">
+        <h1>btempl <small>v1.0</small></h1>
+        <p class="lead">Zero-GC HTML templating in pure <a href="https://blood-lang.org/">Blood</a>.</p>
+        <p>Write HTML with typed expressions. Compile it ahead of time into native Blood functions.</p>
+        <div class="build">
+          <pre><code>blood build btempl_cli.main -o ./btempl</code></pre>
         </div>
-        <h1>Type-safe, zero-GC HTML templating for Blood.</h1>
-        <p class="hero-lead">
-          Write Go <code>templ</code>-style <code>.btempl</code> components that compile ahead-of-time into coalesced, context-escaped Blood functions with first-class <code>needs</code>, <code>fails</code>, and deterministic <code>provide</code> testing.
-        </p>
-        <div class="hero-cta">
-          <a class="btn btn-primary" href="#quickstart">Get Started</a>
-          <a class="btn btn-secondary" href="#benchmarks">See Benchmarks</a>
-        </div>
-        <div class="metrics-grid">
-          <div class="metric-card">
-            <div class="metric-value">2.4×–6.35×</div>
-            <div class="metric-label">Faster than Go <code>a-h/templ</code></div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-value">0 allocs/op</div>
-            <div class="metric-label">0 heap bytes/iter at runtime</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-value">caps: []</div>
-            <div class="metric-label">Capability-free <code>pkg/btempl</code></div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-value">41.2 µs</div>
-            <div class="metric-label">Full compile + SourceMap (4.5 KB)</div>
-          </div>
-        </div>
-      </section>
+        <a class="start" href="#quickstart">Quickstart <span>↓</span></a>
+      </div>
+      <div class="art" aria-hidden="true">
+        <img src="./stack.svg" alt="" width="640" height="440">
+        <svg viewBox="0 0 640 440">
+          <g stroke="#aaa59c" fill="none"><path d="M46 63h112l55 55M602 367H472l-49-49"/></g>
+          <g fill="#f3efe9"><circle cx="213" cy="118" r="3.5"/><circle cx="423" cy="318" r="3.5"/>
+            <text x="46" y="52">.btempl</text><text x="602" y="389" text-anchor="end">*_templ.blood</text>
+          </g>
+        </svg>
+      </div>
+    </div>
+    <div class="metrics">
+      <a href="#benchmarks">
+        <svg viewBox="0 0 32 32"><path d="M4 23a14 14 0 1 1 24 0M16 19 26 6M6 17H2m8-7L7 7m9 0V3m10 14h4"/><circle cx="16" cy="19" r="2"/></svg>
+        <div><strong>2.41×–6.35×</strong>faster than Go a-h/templ</div>
+      </a>
+      <a href="#benchmarks">
+        <svg viewBox="0 0 32 32"><path d="m16 2 13 7v14l-13 7-13-7V9Zm0 28V16L3 9m13 7 13-7M10 5l13 7"/></svg>
+        <div><strong>0 allocs/op</strong>across five render tests</div>
+      </a>
+      <a href="#security">
+        <svg viewBox="0 0 32 32"><path d="M16 2 4 7v8q0 8 12 15 12-7 12-15V7Zm-6 13 4 4 8-8"/></svg>
+        <div><strong>caps: []</strong>capability-free runtime</div>
+      </a>
+    </div>
 
-      <!-- QUICKSTART -->
-      <section id="quickstart" class="doc-section">
-        <h2>Quickstart</h2>
-        <p>Build the standalone <code>btempl</code> compiler binary from the workspace, generate <code>*_templ.blood</code> files, format templates, and connect your editor via the LSP proxy.</p>
+    <section id="explorer" aria-label="Compiler examples">
+      <div class="tabs" role="tablist" aria-label="Example">
+        <button role="tab" aria-selected="true" aria-controls="pair" id="static">Coalesced HTML</button>
+        <button role="tab" aria-selected="false" aria-controls="pair" id="effects">Effects &amp; provide</button>
+        <button role="tab" aria-selected="false" aria-controls="pair" id="htmx">HTMX + SSE</button>
+        <button role="tab" aria-selected="false" aria-controls="pair" id="layout">Layout &amp; children</button>
+        <button role="tab" aria-selected="false" aria-controls="pair" id="escape">XSS &amp; URLs</button>
+      </div>
+      <div id="pair" role="tabpanel" aria-labelledby="static" tabindex="0">
+        <div class="panes">
+          <div class="pane"><div class="file"><span></span></div><pre><code></code></pre></div>
+          <div class="pane"><div class="file"><span></span></div><pre><code></code></pre></div>
+        </div>
+        <p class="note"></p>
+      </div>
+    </section>
 
-        <div class="code-block">
-          <div class="code-header">
-            <span>Build &amp; Verify Workspace</span>
-            <button class="copy-btn" data-copy>Copy</button>
-          </div>
-<pre><code># Type-check and run the full test suite
+    <div class="reference">
+      <aside>
+        <nav aria-label="Documentation">
+          <h2>Documentation</h2>
+          <a href="#quickstart">Quickstart</a>
+          <a href="#syntax">Template syntax</a>
+          <a href="#security">Runtime &amp; escaping</a>
+          <a href="#testing">Deterministic testing</a>
+          <a href="#tooling">CLI &amp; tools</a>
+          <a href="#benchmarks">Benchmarks</a>
+          <a href="https://github.com/benceHornyak/btempl/blob/main/skills/btempl/SKILL.md">Agent skill ↗</a>
+        </nav>
+      </aside>
+
+      <article>
+        <section id="quickstart">
+          <h2>Quickstart</h2>
+          <p>Start with <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.23">Blood 0.0.23</a> on your PATH. Build the compiler from the repository root and generate the templates for the bundled HTMX app.</p>
+          <pre><code>git clone https://github.com/benceHornyak/btempl.git
+cd btempl
+blood build btempl_cli.main -o ./btempl
+./btempl version
+./btempl generate examples/htmx-app/templates
 blood check
-blood test
+blood test</code></pre>
+          <h3>Render a component</h3>
+          <p>In <code>examples/htmx-app/templates/</code>, save this as <code>greeting.btempl</code>. The namespace puts the generated function in the same package as the demo.</p>
+          <pre><code>namespace htmx_app
 
-# Build the standalone btempl CLI binary
-blood build btempl_cli.main -o ./btempl</code></pre>
-        </div>
-
-        <div class="code-block">
-          <div class="code-header">
-            <span>Compile, Format &amp; Editor Integration</span>
-            <button class="copy-btn" data-copy>Copy</button>
-          </div>
-<pre><code># Compile all .btempl files under the project into *_templ.blood
-./btempl generate
-
-# Watch for changes + start SSE live-reload reverse proxy on :7331
-./btempl generate --watch --proxy=http://localhost:8080 --proxy-port=7331
-
-# Format .btempl files in place (or verify in CI with --check)
-./btempl fmt
-./btempl fmt --check
-
-# Start the bidirectional JSON-RPC 2.0 LSP proxy wrapping `blood lsp`
-./btempl lsp</code></pre>
-        </div>
-
-        <div class="callout">
-          <strong>Ahead-of-Time Coalescing:</strong> Every <code>.btempl</code> file compiles into a sibling <code>*_templ.blood</code> file. Adjacent static HTML tags, attributes, and text are folded into a single <code>w.write_str("...")?</code> call with Blood <code>$</code> interpolation automatically escaped as <code>$$</code>.
-        </div>
-      </section>
-
-      <!-- TEMPLATE SYNTAX REFERENCE -->
-      <section id="syntax" class="doc-section">
-        <h2>Template Syntax Reference</h2>
-        <p>Top-level Blood declarations (<code>namespace</code>, <code>struct</code>, <code>enum</code>, <code>fn</code>, <code>service</code>, <code>layer</code>) pass straight through to the generated file. Template components are declared with <code>templ</code> or <code>pub templ</code> and automatically receive <code>mut w: btempl.Writer</code> as their first parameter and <code>std.sys.IoError</code> in their <code>fails</code> clause.</p>
-
-        <div class="code-block">
-          <div class="code-header">
-            <span>views/page.btempl</span>
-            <button class="copy-btn" data-copy>Copy</button>
-          </div>
-<pre><code>namespace app.views
-
-pub struct User {
-    pub name: str
-    pub profile_url: str
-}
-
-// Layout wrapper with `{ children... }` slot (polymorphic `fails E` inferred automatically)
-pub templ Layout(title: str) {
-    &lt;!DOCTYPE html&gt;
-    &lt;html lang="en"&gt;
-        &lt;head&gt;
-            &lt;meta charset="utf-8"&gt;
-            &lt;title&gt;{ title }&lt;/title&gt;
-        &lt;/head&gt;
-        &lt;body&gt;
-            &lt;main&gt;{ children... }&lt;/main&gt;
-        &lt;/body&gt;
-    &lt;/html&gt;
-}
-
-// Blood `needs` and `fails` clauses directly on components
-pub templ ProfileCard(user: User, is_admin: bool, extra: btempl.Attrs, badge_html: str)
-    needs { web.Csrf, std.sys.Clock }
-    fails { AppError }
-{
-    let role = if is_admin { "card--admin" } else { "card--std" }
-    &lt;section class="card { role }" { extra... }&gt;
-        &lt;a href={ user.profile_url }&gt;{ user.name }&lt;/a&gt;
-        &lt;br&gt;
-        &lt;input type="hidden" name="csrf" value={ web.Csrf.token() }&gt;
-        &lt;button type="submit" disabled?={ !is_admin }&gt;Save&lt;/button&gt;
-        &lt;div class="badge"&gt;@raw(badge_html)&lt;/div&gt;
-    &lt;/section&gt;
+pub templ Greeting(name: str) {
+    &lt;h1&gt;Hello, { name }!&lt;/h1&gt;
 }</code></pre>
-        </div>
+          <p>Run <code>./btempl generate examples/htmx-app/templates</code> again. Open the adjacent <code>greeting_templ.blood</code> to inspect the result. Add this test to <code>examples/htmx-app/app_tests.blood</code> and run <code>blood test</code>.</p>
+          <pre><code>test "greeting escapes names" {
+    let w = btempl.Writer.with_capacity(128)
+    Greeting(mut w, "A &amp; B")?
+    assert w.to_str() == "&lt;h1&gt;Hello, A &amp;amp; B!&lt;/h1&gt;"
+}</code></pre>
+          <h3>Workspace setup</h3>
+          <p>For your own app, include <a href="https://github.com/benceHornyak/btempl/tree/main/pkg/btempl">pkg/btempl</a> and your app in the workspace. Add the runtime dependency to your app’s package. Only the CLI needs the compiler sources.</p>
+          <pre><code>// workspace.blood
+Workspace {
+    members: ["pkg/btempl", "app"]
+}
 
-        <h3>Control Flow &amp; Component Composition</h3>
-        <p>Interleave Blood <code>let</code>, <code>if</code>/<code>else if</code>/<code>else</code>, <code>for</code>, and <code>match</code> directly inside HTML bodies, and compose templates with <code>@Component(args)</code> or <code>@Component(args) { ... }</code>.</p>
+// app/package.blood
+Package {
+    name: "app"
+    src: "."
+    deps: [Dep { name: "btempl" }]
+    caps: []
+}</code></pre>
+          <p>Keep templates inside the package source tree. Regenerate them before <code>blood check</code> or <code>blood test</code>. Edits to generated files will be overwritten.</p>
+        </section>
 
-        <div class="code-block">
-          <div class="code-header">
-            <span>views/dashboard.btempl</span>
-            <button class="copy-btn" data-copy>Copy</button>
-          </div>
-<pre><code>pub templ Dashboard(title: str, items: Vec&lt;str&gt;, banner: Option&lt;str&gt;) {
-    @Layout(title) {
+        <section id="syntax">
+          <h2>Template syntax</h2>
+          <p>Top-level Blood declarations such as <code>namespace</code>, <code>struct</code>, <code>enum</code> and <code>fn</code> pass through unchanged. Declare a component with <code>templ</code> or <code>pub templ</code>. The compiler supplies the writer parameter and propagates write failures.</p>
+          <h3>Expressions and attributes</h3>
+          <dl>
+            <dt><code>&lt;meta charset="utf-8"&gt;&lt;br&gt;</code></dt><dd>Adjacent static tags and text become one <code>w.write_str</code> call. Omit closing tags for void elements. Write a literal dollar sign once.</dd>
+            <dt><code>{ user.name }</code></dt><dd>Evaluate a Blood expression and escape its value as HTML text.</dd>
+            <dt><code>class={ cls }</code> · <code>class="btn { size }"</code></dt><dd>Escape a whole attribute or just the interpolated segments.</dd>
+            <dt><code>href={ url }</code></dt><dd>Check the scheme and escape the URL for an attribute.</dd>
+            <dt><code>autofocus</code> · <code>disabled?={ locked }</code></dt><dd>Emit a bare attribute unconditionally or only when the condition is true.</dd>
+            <dt><code>{ attrs... }</code></dt><dd>Spread a <code>btempl.Attrs</code> collection onto a tag.</dd>
+            <dt><code>@raw(snippet)</code></dt><dd>Write trusted HTML directly. This bypasses escaping.</dd>
+          </dl>
+          <h3>Control flow and composition</h3>
+          <p>Start <code>let</code>, <code>if</code>, <code>else if</code>, <code>else</code>, <code>for</code> and <code>match</code> statements on block or line boundaries. Use <code>@</code> to call another component with the same writer.</p>
+          <pre><code>pub templ Layout(title: str) {
+    &lt;h1&gt;{ title }&lt;/h1&gt;
+    &lt;main&gt;{ children... }&lt;/main&gt;
+}
+
+pub templ List(items: Vec&lt;str&gt;, note: Option&lt;str&gt;) {
+    @Layout("Inbox") {
         let count = items.len()
         if count == 0 {
-            &lt;p&gt;No items yet.&lt;/p&gt;
+            &lt;p&gt;No messages.&lt;/p&gt;
         } else {
             &lt;ul&gt;
                 for item in items {
@@ -198,480 +168,143 @@ pub templ ProfileCard(user: User, is_admin: bool, extra: btempl.Attrs, badge_htm
                 }
             &lt;/ul&gt;
         }
-        match banner {
-            .Some(msg) =&gt; {
-                &lt;aside&gt;{ msg }&lt;/aside&gt;
-            }
-            .None =&gt; {
-                &lt;aside&gt;All systems operational&lt;/aside&gt;
-            }
+        match note {
+            .Some(msg) =&gt; { &lt;aside&gt;{ msg }&lt;/aside&gt; }
+            .None =&gt; { &lt;aside&gt;Up to date.&lt;/aside&gt; }
         }
     }
 }</code></pre>
-        </div>
+          <p>A call like <code>@Badge("ok")</code> becomes <code>Badge(mut w, "ok")?</code>. A block supplies a closure. The <code>{ children... }</code> slot adds a <code>children: (mut btempl.Writer) -&gt; () fails E</code> parameter and calls <code>children(mut w)?</code>. The layout propagates the child’s errors through <code>E</code>.</p>
+        </section>
 
-        <h3>Syntax Quick Reference</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Feature</th>
-                <th><code>.btempl</code> Syntax</th>
-                <th>Generated Blood</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>HTML5 &amp; 14 void elements</td>
-                <td><code>&lt;meta charset="utf-8"&gt;&lt;br&gt;&lt;hr&gt;</code></td>
-                <td>Coalesced into <code>w.write_str("...")?</code></td>
-              </tr>
-              <tr>
-                <td>Escaped text expression</td>
-                <td><code>{ user.name }</code></td>
-                <td><code>btempl.write_escaped_html(mut w, user.name)?</code></td>
-              </tr>
-              <tr>
-                <td>Dynamic attribute</td>
-                <td><code>class={ cls }</code></td>
-                <td><code>btempl.write_escaped_attr(mut w, cls)?</code></td>
-              </tr>
-              <tr>
-                <td>Mixed attribute</td>
-                <td><code>class="btn { size }"</code></td>
-                <td>Static parts + <code>btempl.write_escaped_attr(mut w, size)?</code></td>
-              </tr>
-              <tr>
-                <td>URL attribute</td>
-                <td><code>href={ url }</code>, <code>src={ img }</code></td>
-                <td><code>btempl.write_escaped_url(mut w, url)?</code></td>
-              </tr>
-              <tr>
-                <td>Boolean / conditional attr</td>
-                <td><code>autofocus</code>, <code>disabled?={ locked }</code></td>
-                <td>Static <code>" autofocus"</code> / <code>if locked { w.write_str(" disabled")? }</code></td>
-              </tr>
-              <tr>
-                <td>Attribute spread</td>
-                <td><code>{ attrs... }</code></td>
-                <td><code>btempl.write_attrs(mut w, attrs)?</code></td>
-              </tr>
-              <tr>
-                <td>Trusted raw HTML</td>
-                <td><code>@raw(snippet)</code></td>
-                <td><code>w.write_str(snippet)?</code></td>
-              </tr>
-              <tr>
-                <td>Component call</td>
-                <td><code>@Badge("ok")</code></td>
-                <td><code>Badge(mut w, "ok")?</code></td>
-              </tr>
-              <tr>
-                <td>Component with children</td>
-                <td><code>@Layout("Home") { &lt;p&gt;Hi&lt;/p&gt; }</code></td>
-                <td><code>Layout(mut w, "Home", { mut w =&gt; ... })?</code></td>
-              </tr>
-              <tr>
-                <td>Children slot</td>
-                <td><code>{ children... }</code></td>
-                <td>Adds <code>children: (mut btempl.Writer) -&gt; () fails E</code> &amp; emits <code>children(mut w)?</code></td>
-              </tr>
-              <tr>
-                <td>Raw text tags</td>
-                <td><code>&lt;script&gt;...&lt;/script&gt;</code>, <code>&lt;style&gt;...&lt;/style&gt;</code></td>
-                <td>Body emitted verbatim (JS/CSS <code>{ }</code> not parsed as expressions)</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- SECURITY & ZERO-GC RUNTIME -->
-      <section id="security" class="doc-section">
-        <h2>Security &amp; Zero-GC Runtime (<code>pkg/btempl</code>)</h2>
-        <p>The runtime library <code>pkg/btempl</code> declares <code>caps: []</code> — zero ambient capabilities, zero filesystem/network access, and zero heap allocations per render when reusing a <code>btempl.Writer</code> buffer.</p>
-
-        <div class="card-grid">
-          <div class="info-card">
-            <h3>Streaming <code>btempl.Writer</code></h3>
-            <p>Thin wrapper around <code>std.bytes.Bytes</code> with bulk range copies (<code>push_str_range</code>) for unescaped runs. Reuse across renders with <code>w.clear()</code> or consume zero-copy via <code>btempl.Writer.into_str(move w)</code>.</p>
-          </div>
-          <div class="info-card">
-            <h3>Context-Aware XSS Escaping</h3>
-            <p>Dedicated streaming escapers for all five web contexts: <code>write_escaped_html</code>, <code>write_escaped_attr</code>, <code>write_escaped_url</code>, <code>write_escaped_js</code>, and <code>write_escaped_css</code>.</p>
-          </div>
-          <div class="info-card">
-            <h3>URL Scheme Sanitization</h3>
-            <p>Attributes <code>href</code>, <code>src</code>, <code>action</code>, <code>formaction</code>, <code>cite</code>, <code>poster</code>, <code>data</code>, and <code>xlink:href</code> only allow relative URLs or <code>http:</code>, <code>https:</code>, <code>mailto:</code>, <code>tel:</code>. Unsafe schemes (<code>javascript:</code>, <code>vbscript:</code>, <code>data:</code>) neutralize to <code>about:invalid</code>.</p>
-          </div>
-          <div class="info-card">
-            <h3>Safe Spreads &amp; HTMX Helpers</h3>
-            <p><code>btempl.Attrs</code> validates every attribute name via <code>is_safe_attr_name</code> (silently dropping names with whitespace, <code>=</code>, <code>&lt;</code>, <code>&gt;</code>, quotes, or backticks) and applies URL sanitization automatically.</p>
-          </div>
-        </div>
-
-        <div class="code-block">
-          <div class="code-header">
-            <span>Using btempl.Attrs &amp; HTMX / SSE Helpers</span>
-            <button class="copy-btn" data-copy>Copy</button>
-          </div>
-<pre><code>let attrs = btempl.htmx_attrs()
-btempl.hx_post(mut attrs, "/validate")
-btempl.hx_target(mut attrs, "#signup-form")
-btempl.hx_swap(mut attrs, "outerHTML")
-btempl.hx_indicator(mut attrs, "#spinner")
-
-// SSE live feed helpers
-let feed = btempl.htmx_attrs()
+        <section id="security">
+          <h2>Runtime &amp; escaping</h2>
+          <p>The zero-GC <code>pkg/btempl</code> runtime declares <code>caps: []</code>. Each generated function writes directly into a caller-owned <code>btempl.Writer</code> backed by <code>std.bytes.Bytes</code>.</p>
+          <h3>Reuse the writer</h3>
+          <pre><code>let w = btempl.Writer.with_capacity(1024)
+Greeting(mut w, "Ada")?
+let first = w.to_str()
+w.clear()
+Greeting(mut w, "Lin")?
+let second = btempl.Writer.into_str(move w)</code></pre>
+          <p>Use <code>Writer.new()</code> or reserve capacity up front. Reuse a large enough buffer with <code>clear()</code> to avoid growth allocations. Check <code>len()</code> or <code>is_empty()</code>, borrow bytes with <code>as_bytes()</code>, or consume the writer with <code>Writer.into_str(move w)</code>.</p>
+          <p>The writer supports <code>write_str</code>, <code>write_str_range</code>, <code>write_bytes</code>, <code>write_byte</code>, <code>write_u64</code> and <code>write_i64</code>. All writes declare <code>fails { std.sys.IoError }</code>.</p>
+          <h3>Context-aware escaping</h3>
+          <p>Streaming helpers take <code>(mut w, value)</code> and copy safe spans in bulk. Use the corresponding <code>escape_*</code> functions when you need an allocated string.</p>
+          <dl>
+            <dt><code>write_escaped_html</code></dt><dd>Escapes ampersands, angle brackets and both quotes in text.</dd>
+            <dt><code>write_escaped_attr</code></dt><dd>Also escapes backticks, line breaks and tabs inside attributes.</dd>
+            <dt><code>write_escaped_url</code></dt><dd>Allows relative URLs and the schemes <code>http</code>, <code>https</code>, <code>mailto</code> and <code>tel</code>. Other schemes, including <code>javascript:</code>, <code>vbscript:</code> and <code>data:</code>, become <code>about:invalid</code>.</dd>
+            <dt><code>write_escaped_js</code> · <code>write_escaped_css</code></dt><dd>Explicit helpers for JS strings and CSS escapes. The parser treats script and style bodies as literal text. Pass dynamic data through <code>data-*</code> attributes.</dd>
+          </dl>
+          <p>URL handling applies to <code>href</code>, <code>src</code>, <code>action</code>, <code>formaction</code>, <code>cite</code>, <code>poster</code>, <code>data</code> and <code>xlink:href</code>. Prefer a single expression for a dynamic URL. In a mixed value, only an expression in the first position gets the scheme check.</p>
+          <h3>Attribute spreads, HTMX and SSE</h3>
+          <p>Build attributes with <code>Attrs.new()</code>, <code>set(name, value)</code> and <code>flag(name, enabled)</code>. Both <code>write_bool_attr</code> and <code>write_attrs</code> check <code>is_safe_attr_name</code> for invalid characters. Choose names in application code. A valid name can still be an event handler.</p>
+          <pre><code>let feed = btempl.htmx_attrs()
 btempl.hx_ext(mut feed, "sse")
 btempl.sse_connect(mut feed, "/events")
 btempl.sse_swap(mut feed, "message")
+btempl.hx_swap(mut feed, "afterbegin")</code></pre>
+          <p>Pass <code>feed</code> into a component and spread it with <code>&lt;section { feed... }&gt;</code>. Build requests with <code>hx_get</code>, <code>hx_post</code>, <code>hx_put</code>, <code>hx_patch</code> or <code>hx_delete</code>. Configure swaps with <code>hx_target</code>, <code>hx_trigger</code>, <code>hx_vals</code>, <code>hx_indicator</code> and <code>hx_boost</code>.</p>
+          <p>Pass the <code>HX_REQUEST</code> header value to <code>is_htmx_request</code>. A value of <code>.Some("true")</code> lets your handler choose a fragment. See the <a href="https://github.com/benceHornyak/btempl/tree/main/examples/htmx-app">HTMX demo</a> and <a href="https://github.com/benceHornyak/btempl/blob/main/pkg/btempl/htmx.blood">all HX_* constants</a>.</p>
+        </section>
 
-// Request detection &amp; response header constants (HX_REQUEST, HX_REDIRECT, HX_RETARGET, ...)
-if btempl.is_htmx_request(req.header(btempl.HX_REQUEST)) {
-    FormPartial(mut w, email, err, submitted)?
-} else {
-    IndexPage(mut w, "Home", items)?
+        <section id="testing">
+          <h2>Deterministic testing</h2>
+          <p>Declare required services with <code>needs</code> and application errors with <code>fails</code>, in that order. The compiler merges <code>std.sys.IoError</code> into the error set once. For example, a form that reads a request token can declare:</p>
+          <pre><code>pub templ SecureForm(action: str)
+    needs { web.Csrf }
+    fails { AppError }
+{
+    &lt;form method="post" action={ action }&gt;
+        &lt;input type="hidden" name="csrf" value={ web.Csrf.token() }&gt;
+    &lt;/form&gt;
 }</code></pre>
-        </div>
-      </section>
-
-      <!-- DETERMINISTIC TESTING -->
-      <section id="testing" class="doc-section">
-        <h2>Deterministic Testing with <code>provide { ... }</code></h2>
-        <p>Because <code>btempl</code> templates declare effects natively via Blood's <code>needs { ... }</code> clause, unit and snapshot tests inject deterministic layers with <code>provide { ... }</code> — no mocks, no global mutable state, and no flaky timestamps or CSRF tokens.</p>
-
-        <div class="code-block">
-          <div class="code-header">
-            <span>examples/htmx-app/app_tests.blood</span>
-            <button class="copy-btn" data-copy>Copy</button>
-          </div>
-<pre><code>test "GET / renders full layout with fixed CSRF and fixed clock" {
+          <h3>Supply fixed layers</h3>
+          <p>Inside <code>provide</code>, each request for a service resolves to the layer you specify. The demo’s <code>IndexPage</code> needs both a CSRF service and a clock. Fix both and assert the resulting markup.</p>
+          <pre><code>test "render the demo with a fixed token and clock" {
     provide { web.Csrf.Fixed, std.sys.Clock.Fixed } {
-        let w = btempl.Writer.with_capacity(1024)
-        IndexPage(mut w, "btempl HTMX Demo", ["Welcome to btempl!"])?
+        let w = btempl.Writer.with_capacity(2048)
+        IndexPage(mut w, "Home", ["Item 1"])?
         let html = btempl.Writer.into_str(move w)
-
-        assert html.contains("&lt;meta name=\"csrf-token\" content=\"csrf-demo-token-2026\"&gt;")
+        assert html.contains("csrf-demo-token-2026")
         assert html.contains("&lt;time class=\"server-clock\"&gt;0&lt;/time&gt;")
-        assert html.contains("hx-post=\"/validate\"")
-        assert html.contains("sse-connect=\"/events\"")
-    }
-}
-
-test "XSS payloads and javascript: URLs are neutralized" {
-    provide { web.Csrf.Fixed, std.sys.Clock.Fixed } {
-        let w = btempl.Writer.with_capacity(512)
-        FormPartial(mut w, "&lt;script&gt;alert(1)&lt;/script&gt;", .Some("Invalid email"), false)?
-        let html = btempl.Writer.into_str(move w)
-
-        assert html.contains("value=\"&amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;\"")
-        assert !html.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
     }
 }</code></pre>
-        </div>
-      </section>
+          <p>Run <code>blood test</code> from the workspace root. The <a href="https://github.com/benceHornyak/btempl/blob/main/pkg/btempl/provide_tests.blood">runtime tests</a> also show how to implement fixed layers and check escaped output.</p>
+        </section>
 
-      <!-- CLI, WATCH, PROXY & LSP -->
-      <section id="tooling" class="doc-section">
-        <h2>CLI, Watch Mode, SSE Proxy &amp; Bidirectional LSP</h2>
-        <p>Everything ships in a single pure-Blood binary (<code>btempl</code>) with no Node.js or external runtime dependencies.</p>
+        <section id="tooling">
+          <h2>CLI &amp; tools</h2>
+          <p>These commands assume <code>btempl</code> is on your PATH. Use <code>./btempl</code> for a local build. Both <code>generate</code> and <code>fmt</code> default to the current directory.</p>
+          <h3>Generate and watch</h3>
+          <pre><code>btempl generate views --source-map
+btempl generate views --watch --proxy=http://localhost:8080 --proxy-port=7331</code></pre>
+          <dl>
+            <dt><code>generate [path]</code></dt><dd>Compile each <code>.btempl</code> file into a sibling <code>*_templ.blood</code> file. Add <code>--source-map</code> for bidirectional mapping sidecars.</dd>
+            <dt><code>--watch</code> · <code>-w</code></dt><dd>Keep watching for changes and regenerate incrementally.</dd>
+            <dt><code>--proxy=&lt;url&gt;</code> · <code>--proxy-port=&lt;port&gt;</code></dt><dd>With watch mode, forward requests to a running app. Visit <code>http://localhost:7331</code> by default. The proxy injects a reload script into HTML and broadcasts SSE events on <code>/_btempl/reload</code>.</dd>
+          </dl>
+          <h3>Format and check</h3>
+          <pre><code>btempl fmt views
+btempl fmt views --stdout
+btempl fmt views --check</code></pre>
+          <p>Formatting rewrites changed files in place. Use <code>--stdout</code> to preview the result or <code>--check</code> in CI to print unformatted paths and exit with status 1 if any differ.</p>
+          <h3>Editor integration</h3>
+          <pre><code>btempl lsp --blood-cmd=blood</code></pre>
+          <p>Register <code>btempl lsp</code> as the stdio language server for <code>.btempl</code>. It proxies JSON-RPC 2.0 to <code>blood lsp</code> and maps URIs and positions in both directions for diagnostics, hover, completion and go-to-definition. Override the default <code>blood</code> executable with <code>--blood-cmd</code>.</p>
+          <p>Use <code>version</code>, <code>--version</code> or <code>-V</code> to print <code>btempl 1.0.0</code>. Use <code>help</code>, <code>--help</code> or <code>-h</code> for usage.</p>
+          <p>The <a href="https://github.com/benceHornyak/btempl/blob/main/skills/btempl/SKILL.md">btempl agent skill ↗</a> collects syntax, commands and common mistakes for coding assistants.</p>
+        </section>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Command</th>
-                <th>Flags</th>
-                <th>Behavior</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>btempl generate [path]</code></td>
-                <td><code>--watch</code> / <code>-w</code>, <code>--proxy=&lt;url&gt;</code>, <code>--proxy-port=&lt;port&gt;</code> (default <code>7331</code>), <code>--source-map</code></td>
-                <td>Discovers and compiles <code>.btempl</code> files to <code>*_templ.blood</code>. Skips unchanged outputs. With <code>--watch --proxy</code>, starts a reverse proxy that injects an SSE reload client into HTML responses and broadcasts reloads on <code>/_btempl/reload</code>.</td>
-              </tr>
-              <tr>
-                <td><code>btempl fmt [path]</code></td>
-                <td><code>--check</code>, <code>--stdout</code></td>
-                <td>Idempotent canonical formatter for mixed HTML + Blood templates. <code>--check</code> exits <code>1</code> if any file needs formatting.</td>
-              </tr>
-              <tr>
-                <td><code>btempl lsp</code></td>
-                <td><code>--blood-cmd=&lt;cmd&gt;</code> (default <code>blood</code>)</td>
-                <td>Bidirectional JSON-RPC 2.0 LSP proxy over stdio. Uses <code>SourceMap</code> (<code>src_to_gen</code> / <code>gen_to_src</code>) to translate URIs and line/col positions between <code>.btempl</code> and <code>*_templ.blood</code> for diagnostics, hover, completion, and go-to-definition.</td>
-              </tr>
-              <tr>
-                <td><code>btempl version</code></td>
-                <td><code>--version</code>, <code>-V</code></td>
-                <td>Prints <code>btempl 1.0.0</code>.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- BENCHMARKS -->
-      <section id="benchmarks" class="doc-section">
-        <h2>Benchmarks</h2>
-        <p>Measured on <strong>Apple M4</strong> with 10 samples per benchmark (<code>blood bench --samples=10</code>, LLVM <code>-O3</code>) and compared head-to-head against <strong>Go <code>github.com/a-h/templ v0.3.1118</code></strong> (Go 1.26.0, <code>-count=10</code>) using identical templates, inputs, and pre-allocated reusable buffers on both sides.</p>
-
-        <div class="bench-controls" role="tablist" aria-label="Benchmark chart view">
-          <button class="tab-btn active" data-chart="compare" role="tab" aria-selected="true">Blood btempl vs Go a-h/templ</button>
-          <button class="tab-btn" data-chart="all12" role="tab" aria-selected="false">All 12 Blood Benchmarks</button>
-        </div>
-
-        <div id="bench-chart" class="bench-chart" aria-live="polite"></div>
-
-        <h3>Head-to-Head: Blood <code>btempl</code> vs Go <code>a-h/templ v0.3.1118</code> (Apple M4)</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Template Workload</th>
-                <th class="num">Blood <code>btempl</code> Mean</th>
-                <th class="num">Blood Allocs / Heap</th>
-                <th class="num">Go <code>a-h/templ</code> Mean</th>
-                <th class="num">Go Allocs / Heap</th>
-                <th class="num">Speedup</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>shadcn-templ</code> UI (<code>Card</code>+<code>Badge</code>+<code>Button</code>+spread)</td>
-                <td class="num"><strong>244.4 ns</strong></td>
-                <td class="num"><span class="zero-alloc">0 / 0 B</span></td>
-                <td class="num">1,550.9 ns</td>
-                <td class="num">53 / 1,786 B</td>
-                <td class="num"><span class="speedup-pill">6.35× faster</span></td>
-              </tr>
-              <tr>
-                <td><code>a-h/templ</code> Official (<code>RenderPerson</code> + 20 items)</td>
-                <td class="num"><strong>1,039.8 ns</strong></td>
-                <td class="num"><span class="zero-alloc">0 / 0 B</span></td>
-                <td class="num">3,567.4 ns</td>
-                <td class="num">92 / 4,163 B</td>
-                <td class="num"><span class="speedup-pill">3.43× faster</span></td>
-              </tr>
-              <tr>
-                <td><code>a-h/templ</code> Blog (15 posts + <code>Layout</code> slot)</td>
-                <td class="num"><strong>3,016.6 ns</strong></td>
-                <td class="num"><span class="zero-alloc">0 / 0 B</span></td>
-                <td class="num">7,263.2 ns</td>
-                <td class="num">209 / 5,693 B</td>
-                <td class="num"><span class="speedup-pill">2.41× faster</span></td>
-              </tr>
-              <tr>
-                <td><code>todo-go-htmx</code> (50 HTMX CRUD rows)</td>
-                <td class="num"><strong>3,492.0 ns</strong></td>
-                <td class="num"><span class="zero-alloc">0 / 0 B</span></td>
-                <td class="num">13,364.4 ns</td>
-                <td class="num">555 / 12,901 B</td>
-                <td class="num"><span class="speedup-pill">3.83× faster</span></td>
-              </tr>
-              <tr>
-                <td><code>conduit-go-htmx</code> (20 Medium articles × 3 tags)</td>
-                <td class="num"><strong>6,021.0 ns</strong></td>
-                <td class="num"><span class="zero-alloc">0 / 0 B</span></td>
-                <td class="num">19,239.9 ns</td>
-                <td class="num">564 / 14,028 B</td>
-                <td class="num"><span class="speedup-pill">3.20× faster</span></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <p class="bench-note">
-          <strong>Why 2.4×–6.35× faster?</strong> Go <code>templ</code> boxes every sub-component and child slot into a heap-allocated <code>templ.ComponentFunc</code> closure + <code>context.WithValue</code> (53–564 allocs/render). <code>btempl</code> compiles components to direct <code>pub fn</code> calls over <code>mut w: btempl.Writer</code> with stack closures, bulk-copied streaming escape, and zero GC pauses. In-process compilation (<code>compile_source</code>) takes <strong>41.2 µs</strong> vs <strong>9.25 ms</strong> cold-start for <code>templ generate</code>.
-        </p>
-
-        <h3>Full 12-Benchmark Suite (10 Samples, <code>blood bench --samples=10</code>, <code>-O3</code>)</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Benchmark</th>
-                <th>Workload</th>
-                <th class="num">Mean (ns)</th>
-                <th class="num">Median (ns)</th>
-                <th class="num">Min (ns)</th>
-                <th class="num">p95 (ns)</th>
-                <th class="num">Max (ns)</th>
-                <th class="num">StdDev</th>
-                <th class="num">Allocs</th>
-                <th class="num">Heap B</th>
-                <th class="num">RSS</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>bench_port_shadcn_ui</code></td>
-                <td><code>axadrn/shadcn-templ</code> dashboard</td>
-                <td class="num">244.4</td>
-                <td class="num">244.2</td>
-                <td class="num">243.0</td>
-                <td class="num">246.8</td>
-                <td class="num">246.8</td>
-                <td class="num">1.4</td>
-                <td class="num"><span class="zero-alloc">0.0</span></td>
-                <td class="num">0</td>
-                <td class="num">1.7 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_escape_html_streaming</code></td>
-                <td><code>pkg/btempl</code> HTML + URL escaper</td>
-                <td class="num">522.5</td>
-                <td class="num">522.8</td>
-                <td class="num">518.1</td>
-                <td class="num">523.7</td>
-                <td class="num">523.7</td>
-                <td class="num">1.6</td>
-                <td class="num"><span class="zero-alloc">0.0</span></td>
-                <td class="num">0</td>
-                <td class="num">1.7 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_port_ah_templ_official</code></td>
-                <td><code>a-h/templ</code> official (20 items)</td>
-                <td class="num">1,039.8</td>
-                <td class="num">1,038.9</td>
-                <td class="num">1,038.7</td>
-                <td class="num">1,046.4</td>
-                <td class="num">1,046.4</td>
-                <td class="num">2.2</td>
-                <td class="num"><span class="zero-alloc">0.0</span></td>
-                <td class="num">0</td>
-                <td class="num">1.7 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_port_ah_blog</code></td>
-                <td><code>a-h/templ</code> blog (15 posts + slot)</td>
-                <td class="num">3,016.6</td>
-                <td class="num">3,024.0</td>
-                <td class="num">2,918.1</td>
-                <td class="num">3,061.9</td>
-                <td class="num">3,061.9</td>
-                <td class="num">41.7</td>
-                <td class="num"><span class="zero-alloc">0.0</span></td>
-                <td class="num">0</td>
-                <td class="num">1.8 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_port_todo_htmx_50</code></td>
-                <td><code>todo-go-htmx</code> (50 rows)</td>
-                <td class="num">3,492.0</td>
-                <td class="num">3,489.9</td>
-                <td class="num">3,480.5</td>
-                <td class="num">3,502.5</td>
-                <td class="num">3,502.5</td>
-                <td class="num">7.5</td>
-                <td class="num"><span class="zero-alloc">0.0</span></td>
-                <td class="num">0</td>
-                <td class="num">1.9 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_port_conduit_feed_20</code></td>
-                <td><code>conduit-go-htmx</code> (20 × 3 tags)</td>
-                <td class="num">6,021.0</td>
-                <td class="num">6,006.0</td>
-                <td class="num">5,967.1</td>
-                <td class="num">6,120.9</td>
-                <td class="num">6,120.9</td>
-                <td class="num">44.6</td>
-                <td class="num"><span class="zero-alloc">0.0</span></td>
-                <td class="num">0</td>
-                <td class="num">1.8 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_sourcemap_lookup</code></td>
-                <td>Bidirectional <code>src_to_gen</code> / <code>gen_to_src</code></td>
-                <td class="num">6,129.1</td>
-                <td class="num">6,135.1</td>
-                <td class="num">6,029.3</td>
-                <td class="num">6,162.8</td>
-                <td class="num">6,162.8</td>
-                <td class="num">34.7</td>
-                <td class="num"><span class="zero-alloc">0.0</span></td>
-                <td class="num">0</td>
-                <td class="num">2.1 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_codegen_template</code></td>
-                <td>Coalesced codegen + SourceMap (~4.5 KB)</td>
-                <td class="num">17,199.7</td>
-                <td class="num">16,674.7</td>
-                <td class="num">14,824.2</td>
-                <td class="num">20,948.4</td>
-                <td class="num">20,948.4</td>
-                <td class="num">1,956.9</td>
-                <td class="num">262.0</td>
-                <td class="num">45,736</td>
-                <td class="num">2.2 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_lex_template</code></td>
-                <td>Full token stream (~4.5 KB)</td>
-                <td class="num">17,909.7</td>
-                <td class="num">17,907.0</td>
-                <td class="num">17,855.5</td>
-                <td class="num">17,981.9</td>
-                <td class="num">17,981.9</td>
-                <td class="num">31.1</td>
-                <td class="num">21.0</td>
-                <td class="num">337,240</td>
-                <td class="num">2.1 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_parse_template</code></td>
-                <td>Recursive-descent AST (~4.5 KB)</td>
-                <td class="num">26,579.6</td>
-                <td class="num">26,575.4</td>
-                <td class="num">26,512.0</td>
-                <td class="num">26,645.0</td>
-                <td class="num">26,645.0</td>
-                <td class="num">46.5</td>
-                <td class="num">480.0</td>
-                <td class="num">797,048</td>
-                <td class="num">2.1 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_format_template</code></td>
-                <td>Idempotent formatter (~4.5 KB)</td>
-                <td class="num">34,435.1</td>
-                <td class="num">34,487.5</td>
-                <td class="num">34,146.3</td>
-                <td class="num">34,581.2</td>
-                <td class="num">34,581.2</td>
-                <td class="num">124.2</td>
-                <td class="num">649.0</td>
-                <td class="num">826,328</td>
-                <td class="num">2.2 MiB</td>
-              </tr>
-              <tr>
-                <td><code>bench_full_compile_pipeline</code></td>
-                <td>End-to-end <code>compile_source</code> (~4.5 KB)</td>
-                <td class="num">41,194.9</td>
-                <td class="num">41,202.6</td>
-                <td class="num">40,986.3</td>
-                <td class="num">41,331.7</td>
-                <td class="num">41,331.7</td>
-                <td class="num">109.9</td>
-                <td class="num">742.0</td>
-                <td class="num">842,784</td>
-                <td class="num">2.2 MiB</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <footer class="footer">
-        <p><strong>btempl v1.0.0</strong> — Written in pure Blood for Blood. Zero-GC streaming runtime (<code>caps: []</code>).</p>
-      </footer>
-    </main>
-  </div>
-
-  <script src="./app.js"></script>
+        <section id="benchmarks">
+          <h2>Benchmarks</h2>
+          <p>Across <a href="https://github.com/benceHornyak/btempl/tree/main/examples/templ-ports">five Go template ports</a>, btempl rendered the same HTML from matching inputs 2.41×–6.35× faster. Each render reused a writer and allocated zero heap bytes.</p>
+          <p class="environment">Apple M4 · darwin/arm64 · 10 samples<br>Blood 0.0.23 (-O3) · Go 1.26.0</p>
+          <div class="tabs" role="group" aria-label="Benchmark metric" id="units">
+            <button aria-pressed="true">Time (ns/op)</button>
+            <button aria-pressed="false">Allocs/op</button>
+            <button aria-pressed="false">Heap (B/op)</button>
+          </div>
+          <div class="legend"><span>Blood · btempl v1.0</span><span>Go · a-h/templ v0.3.1118</span></div>
+          <div id="chart" aria-live="polite"></div>
+          <p class="note">Lower is better. Each pair uses its own scale.</p>
+          <h3>All 12 benchmarks × 10 samples</h3>
+          <p>Times are in nanoseconds per iteration. The last five rows measure compiler and formatter work, including their allocations.</p>
+          <p class="note table-hint">Scroll the table horizontally for all columns →</p>
+          <div class="results" role="region" aria-label="Full benchmark results, scroll horizontally for all columns" tabindex="0">
+            <table>
+              <thead><tr><th>Benchmark</th><th>Mean</th><th>Median</th><th>Min</th><th>p95</th><th>Max</th><th>Stddev</th><th>Allocs/iter</th><th>Heap B/iter</th><th>Peak RSS</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">templ_ports.bench_port_shadcn_ui</th><td>244.4</td><td>244.2</td><td>243.0</td><td>246.8</td><td>246.8</td><td>1.4</td><td>0</td><td>0 B</td><td>1.7 MiB</td></tr>
+                <tr><th scope="row">btempl_cli.bench.bench_escape_html_streaming</th><td>522.5</td><td>522.8</td><td>518.1</td><td>523.7</td><td>523.7</td><td>1.6</td><td>0</td><td>0 B</td><td>1.7 MiB</td></tr>
+                <tr><th scope="row">templ_ports.bench_port_ah_templ_official</th><td>1,039.8</td><td>1,038.9</td><td>1,038.7</td><td>1,046.4</td><td>1,046.4</td><td>2.2</td><td>0</td><td>0 B</td><td>1.7 MiB</td></tr>
+                <tr><th scope="row">templ_ports.bench_port_ah_blog</th><td>3,016.6</td><td>3,024.0</td><td>2,918.1</td><td>3,061.9</td><td>3,061.9</td><td>41.7</td><td>0</td><td>0 B</td><td>1.8 MiB</td></tr>
+                <tr><th scope="row">templ_ports.bench_port_todo_htmx_50</th><td>3,492.0</td><td>3,489.9</td><td>3,480.5</td><td>3,502.5</td><td>3,502.5</td><td>7.5</td><td>0</td><td>0 B</td><td>1.9 MiB</td></tr>
+                <tr><th scope="row">templ_ports.bench_port_conduit_feed_20</th><td>6,021.0</td><td>6,006.0</td><td>5,967.1</td><td>6,120.9</td><td>6,120.9</td><td>44.6</td><td>0</td><td>0 B</td><td>1.8 MiB</td></tr>
+                <tr><th scope="row">btempl_cli.bench.bench_sourcemap_lookup</th><td>6,129.1</td><td>6,135.1</td><td>6,029.3</td><td>6,162.8</td><td>6,162.8</td><td>34.7</td><td>0</td><td>0 B</td><td>2.1 MiB</td></tr>
+                <tr><th scope="row">btempl_cli.bench.bench_codegen_template</th><td>17,199.7</td><td>16,674.7</td><td>14,824.2</td><td>20,948.4</td><td>20,948.4</td><td>1,956.9</td><td>262</td><td>45,736 B</td><td>2.2 MiB</td></tr>
+                <tr><th scope="row">btempl_cli.bench.bench_lex_template</th><td>17,909.7</td><td>17,907.0</td><td>17,855.5</td><td>17,981.9</td><td>17,981.9</td><td>31.1</td><td>21</td><td>337,240 B</td><td>2.1 MiB</td></tr>
+                <tr><th scope="row">btempl_cli.bench.bench_parse_template</th><td>26,579.6</td><td>26,575.4</td><td>26,512.0</td><td>26,645.0</td><td>26,645.0</td><td>46.5</td><td>480</td><td>797,048 B</td><td>2.1 MiB</td></tr>
+                <tr><th scope="row">btempl_cli.bench.bench_format_template</th><td>34,435.1</td><td>34,487.5</td><td>34,146.3</td><td>34,581.2</td><td>34,581.2</td><td>124.2</td><td>649</td><td>826,328 B</td><td>2.2 MiB</td></tr>
+                <tr><th scope="row">btempl_cli.bench.bench_full_compile_pipeline</th><td>41,194.9</td><td>41,202.6</td><td>40,986.3</td><td>41,331.7</td><td>41,331.7</td><td>109.9</td><td>742</td><td>842,784 B</td><td>2.2 MiB</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <h3>Reproduce the results</h3>
+          <pre><code>blood bench --samples=10
+blood bench --samples=10 templ_ports
+blood bench --samples=10 btempl_cli</code></pre>
+          <p>Run the first command for the entire workspace, or the next two for individual suites. The Go comparison used <code>go test -bench=. -benchmem -count=10</code>. Read the <a href="https://github.com/benceHornyak/btempl/blob/main/BENCHMARKS.md">methodology and source repositories ↗</a>.</p>
+        </section>
+      </article>
+    </div>
+  </main>
+  <footer class="wrap">
+    <span>btempl v1.0.0</span>
+    <a href="https://github.com/benceHornyak/btempl/blob/main/LICENSE">MIT License</a>
+    <a href="#top">Back to top ↑</a>
+  </footer>
+  <div class="sr" id="status" role="status"></div>
 </body>
 </html>

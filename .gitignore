@@ -5,6 +5,11 @@ target/
 *.ll
 *.out
 
+# Video build & dependencies
+video/node_modules/
+video/out/
+video/public/*.wav
+
 # OS
 .DS_Store
 
