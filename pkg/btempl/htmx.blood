@@ -1,0 +1,81 @@
+namespace btempl
+
+pub const HX_REQUEST: str = "HX-Request"
+pub const HX_TARGET: str = "HX-Target"
+pub const HX_TRIGGER: str = "HX-Trigger"
+pub const HX_CURRENT_URL: str = "HX-Current-URL"
+pub const HX_REDIRECT: str = "HX-Redirect"
+pub const HX_RETARGET: str = "HX-Retarget"
+pub const HX_RESWAP: str = "HX-Reswap"
+pub const HX_REFRESH: str = "HX-Refresh"
+pub const HX_PUSH_URL: str = "HX-Push-Url"
+pub const HX_TRIGGER_AFTER_SWAP: str = "HX-Trigger-After-Swap"
+
+/// Returns true when an `HX-Request` header value indicates an HTMX request.
+pub fn is_htmx_request(header_val: Option<str>) -> bool {
+    if header_val is .Some(val) {
+        val == "true"
+    } else {
+        false
+    }
+}
+
+pub fn htmx_attrs() -> Attrs {
+    Attrs.new()
+}
+
+pub fn hx_get(mut a: Attrs, url: str) {
+    a.set("hx-get", url)
+}
+
+pub fn hx_post(mut a: Attrs, url: str) {
+    a.set("hx-post", url)
+}
+
+pub fn hx_put(mut a: Attrs, url: str) {
+    a.set("hx-put", url)
+}
+
+pub fn hx_patch(mut a: Attrs, url: str) {
+    a.set("hx-patch", url)
+}
+
+pub fn hx_delete(mut a: Attrs, url: str) {
+    a.set("hx-delete", url)
+}
+
+pub fn hx_target(mut a: Attrs, target: str) {
+    a.set("hx-target", target)
+}
+
+pub fn hx_swap(mut a: Attrs, swap: str) {
+    a.set("hx-swap", swap)
+}
+
+pub fn hx_trigger(mut a: Attrs, trigger: str) {
+    a.set("hx-trigger", trigger)
+}
+
+pub fn hx_vals(mut a: Attrs, vals: str) {
+    a.set("hx-vals", vals)
+}
+
+pub fn hx_indicator(mut a: Attrs, indicator: str) {
+    a.set("hx-indicator", indicator)
+}
+
+pub fn hx_boost(mut a: Attrs, enabled: bool) {
+    a.set("hx-boost", if enabled { "true" } else { "false" })
+}
+
+pub fn hx_ext(mut a: Attrs, ext: str) {
+    a.set("hx-ext", ext)
+}
+
+pub fn sse_connect(mut a: Attrs, url: str) {
+    a.set("sse-connect", url)
+}
+
+pub fn sse_swap(mut a: Attrs, event: str) {
+    a.set("sse-swap", event)
+}

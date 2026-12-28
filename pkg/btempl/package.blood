@@ -1,0 +1,7 @@
+/// Zero-GC HTML templating runtime for Blood: streaming writers, context-aware HTML/attribute/URL
+/// escaping, boolean/spread attribute helpers, and HTMX helpers.
+Package {
+    name: "btempl"
+    src: "."
+    caps: []
+}

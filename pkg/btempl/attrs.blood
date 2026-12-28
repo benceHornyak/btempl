@@ -1,0 +1,103 @@
+namespace btempl
+
+@derive(std.Eq, std.Show)
+pub struct Attr {
+    pub name: str
+    pub value: Option<str>
+}
+
+@derive(std.Eq, std.Show)
+pub struct Attrs {
+    pub items: Vec<Attr>
+}
+
+pub fn Attrs.new() -> Attrs {
+    Attrs { items: [] }
+}
+
+pub fn Attrs.set(mut a: Attrs, name: str, value: str) {
+    a.items.push(Attr { name: name.clone(), value: .Some(value.clone()) })
+}
+
+pub fn Attrs.flag(mut a: Attrs, name: str, enabled: bool) {
+    if enabled {
+        a.items.push(Attr { name: name.clone(), value: .None })
+    }
+}
+
+/// Validates that an HTML attribute name cannot break out of an attribute context.
+pub fn is_safe_attr_name(name: str) -> bool {
+    let n = name.len()
+    if n == 0 {
+        return false
+    }
+    for i in 0..n {
+        let ch = name.byte(i)
+        if ch <= 0x20 || ch == 0x7f {
+            return false
+        }
+        if ch == '=' || ch == '>' || ch == '<' || ch == '/' || ch == '"' || ch == '\'' || ch == '`' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ascii_eq_ignore_case(a: str, lower_b: str) -> bool {
+    let n = a.len()
+    if n != lower_b.len() {
+        return false
+    }
+    for i in 0..n {
+        let ch = a.byte(i)
+        let lc = if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }
+        if lc != lower_b.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_url_attr(name: str) -> bool {
+    ascii_eq_ignore_case(name, "href")
+        || ascii_eq_ignore_case(name, "src")
+        || ascii_eq_ignore_case(name, "action")
+        || ascii_eq_ignore_case(name, "formaction")
+        || ascii_eq_ignore_case(name, "cite")
+        || ascii_eq_ignore_case(name, "poster")
+        || ascii_eq_ignore_case(name, "data")
+        || ascii_eq_ignore_case(name, "xlink:href")
+}
+
+/// Writes a boolean HTML attribute (` name`) when `cond` is true and `name` is safe.
+pub fn write_bool_attr(mut w: Writer, name: str, cond: bool) fails { std.sys.IoError } {
+    if cond && is_safe_attr_name(name) {
+        w.write_byte(' ')?
+        w.write_str(name)?
+    }
+}
+
+/// Writes a spread of attributes into `w`, skipping unsafe attribute names and applying
+/// URL sanitization for URL-bearing attributes (`href`, `src`, `action`, etc.).
+pub fn write_attrs(mut w: Writer, attrs: Attrs) fails { std.sys.IoError } {
+    let n = attrs.items.len()
+    for i in 0..n {
+        let item = attrs.items.get_view(i)
+        if item is .Some(attr) {
+            if !is_safe_attr_name(attr.name) {
+                continue
+            }
+            w.write_byte(' ')?
+            w.write_str(attr.name)?
+            if attr.value is .Some(val) {
+                w.write_str("=\"")?
+                if is_url_attr(attr.name) {
+                    write_escaped_url(mut w, val)?
+                } else {
+                    write_escaped_attr(mut w, val)?
+                }
+                w.write_byte('"')?
+            }
+        }
+    }
+}

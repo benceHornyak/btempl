@@ -1,0 +1,243 @@
+namespace btempl
+
+priv fn push_escaped_html(mut b: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let start: u64 = 0
+    for i in 0..n {
+        let ch = s.byte(i)
+        let esc = match ch {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '"' => "&quot;"
+            '\'' => "&#39;"
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > start {
+                b.push_str_range(s, start, i - start)
+            }
+            b.push_str(esc)
+            start = i + 1
+        }
+    }
+    if start < n {
+        b.push_str_range(s, start, n - start)
+    }
+}
+
+priv fn push_escaped_attr_range(mut b: std.bytes.Bytes, s: str, from: u64, to: u64) {
+    let start: u64 = from
+    for i in from..to {
+        let ch = s.byte(i)
+        let esc = match ch {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '"' => "&quot;"
+            '\'' => "&#39;"
+            '`' => "&#96;"
+            '\n' => "&#10;"
+            '\r' => "&#13;"
+            '\t' => "&#9;"
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > start {
+                b.push_str_range(s, start, i - start)
+            }
+            b.push_str(esc)
+            start = i + 1
+        }
+    }
+    if start < to {
+        b.push_str_range(s, start, to - start)
+    }
+}
+
+priv fn ascii_lower(ch: u8) -> u8 {
+    if ch >= 'A' && ch <= 'Z' {
+        ch + 32
+    } else {
+        ch
+    }
+}
+
+priv fn scheme_matches(s: str, from: u64, to: u64, target: str) -> bool {
+    let tlen = target.len()
+    let ti: u64 = 0
+    for i in from..to {
+        let ch = s.byte(i)
+        if ch <= 0x20 {
+            return false
+        }
+        if ti >= tlen {
+            return false
+        }
+        if ascii_lower(ch) != target.byte(ti) {
+            return false
+        }
+        ti += 1
+    }
+    ti == tlen
+}
+
+priv fn push_escaped_url(mut b: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let start: u64 = 0
+    while start < n && s.byte(start) <= 0x20 {
+        start += 1
+    }
+    let end: u64 = n
+    while end > start && s.byte(end - 1) <= 0x20 {
+        end -= 1
+    }
+    if start == end {
+        return
+    }
+
+    // Look for a scheme delimiter ':' appearing before '/', '?', or '#'.
+    let colon: Option<u64> = .None
+    for i in start..end {
+        let ch = s.byte(i)
+        if ch == ':' {
+            colon = .Some(i)
+            break
+        }
+        if ch == '/' || ch == '?' || ch == '#' {
+            break
+        }
+    }
+
+    if colon is .Some(colon_pos) {
+        let allowed = scheme_matches(s, start, colon_pos, "http")
+            || scheme_matches(s, start, colon_pos, "https")
+            || scheme_matches(s, start, colon_pos, "mailto")
+            || scheme_matches(s, start, colon_pos, "tel")
+        if !allowed {
+            b.push_str("about:invalid")
+            return
+        }
+    }
+
+    push_escaped_attr_range(mut b, s, start, end)
+}
+
+priv fn push_escaped_js(mut b: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let start: u64 = 0
+    for i in 0..n {
+        let ch = s.byte(i)
+        let esc = match ch {
+            '\\' => "\\\\"
+            '"' => "\\\""
+            '\'' => "\\'"
+            '<' => "\\u003c"
+            '>' => "\\u003e"
+            '&' => "\\u0026"
+            '\n' => "\\n"
+            '\r' => "\\r"
+            '\t' => "\\t"
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > start {
+                b.push_str_range(s, start, i - start)
+            }
+            b.push_str(esc)
+            start = i + 1
+        }
+    }
+    if start < n {
+        b.push_str_range(s, start, n - start)
+    }
+}
+
+priv fn push_escaped_css(mut b: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let start: u64 = 0
+    for i in 0..n {
+        let ch = s.byte(i)
+        let esc = match ch {
+            '<' => "\\3c "
+            '>' => "\\3e "
+            '"' => "\\22 "
+            '\'' => "\\27 "
+            '\\' => "\\5c "
+            '(' => "\\28 "
+            ')' => "\\29 "
+            ';' => "\\3b "
+            '{' => "\\7b "
+            '}' => "\\7d "
+            '\n' => "\\a "
+            '\r' => "\\d "
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > start {
+                b.push_str_range(s, start, i - start)
+            }
+            b.push_str(esc)
+            start = i + 1
+        }
+    }
+    if start < n {
+        b.push_str_range(s, start, n - start)
+    }
+}
+
+/// Writes HTML-text-escaped `s` directly into `w` with bulk copying for safe runs.
+pub fn write_escaped_html(mut w: Writer, s: str) fails { std.sys.IoError } {
+    push_escaped_html(mut w.buf, s)
+}
+
+/// Writes HTML-attribute-escaped `s` directly into `w` with bulk copying for safe runs.
+pub fn write_escaped_attr(mut w: Writer, s: str) fails { std.sys.IoError } {
+    push_escaped_attr_range(mut w.buf, s, 0, s.len())
+}
+
+/// Sanitizes `s` as a URL (blocking unsafe schemes like `javascript:`, `vbscript:`, `data:`)
+/// and writes the HTML-attribute-escaped result directly into `w`.
+pub fn write_escaped_url(mut w: Writer, s: str) fails { std.sys.IoError } {
+    push_escaped_url(mut w.buf, s)
+}
+
+/// Escapes `s` for safe embedding in JavaScript string/script contexts.
+pub fn write_escaped_js(mut w: Writer, s: str) fails { std.sys.IoError } {
+    push_escaped_js(mut w.buf, s)
+}
+
+/// Escapes `s` for safe embedding in CSS contexts.
+pub fn write_escaped_css(mut w: Writer, s: str) fails { std.sys.IoError } {
+    push_escaped_css(mut w.buf, s)
+}
+
+pub fn escape_html(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    push_escaped_html(mut b, s)
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+pub fn escape_attr(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    push_escaped_attr_range(mut b, s, 0, s.len())
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+pub fn escape_url(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    push_escaped_url(mut b, s)
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+pub fn escape_js(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    push_escaped_js(mut b, s)
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+pub fn escape_css(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    push_escaped_css(mut b, s)
+    std.bytes.Bytes.into_str(move b) ?? ""
+}

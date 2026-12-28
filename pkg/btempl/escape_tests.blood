@@ -1,0 +1,147 @@
+namespace btempl
+
+test "writer basic operations" {
+    let w = Writer.with_capacity(64)
+    assert w.is_empty()
+    assert w.len() == 0
+
+    w.write_str("<div>")?
+    w.write_u64(42)?
+    w.write_byte(':')?
+    w.write_i64(-7)?
+    w.write_bytes(std.bytes.of_str("</div>"))?
+
+    assert !w.is_empty()
+    assert w.len() == 16
+    assert w.to_str() == "<div>42:-7</div>"
+    assert w.as_bytes().len() == 16
+
+    w.clear()
+    assert w.is_empty()
+    w.write_str("ok")?
+    assert Writer.into_str(move w) == "ok"
+}
+
+test "escape_html xss and edge cases" {
+    assert escape_html("") == ""
+    assert escape_html("plain clean text 123") == "plain clean text 123"
+    assert escape_html("hello 🌍 café 日本語") == "hello 🌍 café 日本語"
+    assert escape_html("<script>alert(1)</script>") == "&lt;script&gt;alert(1)&lt;/script&gt;"
+    assert escape_html("a & b < c > d \"e\" 'f'") == "a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39;"
+
+    let w = Writer.new()
+    write_escaped_html(mut w, "<b>Tom & 'Jerry'</b>")?
+    assert Writer.into_str(move w) == "&lt;b&gt;Tom &amp; &#39;Jerry&#39;&lt;/b&gt;"
+}
+
+test "escape_attr quote breakout and control chars" {
+    assert escape_attr("") == ""
+    assert escape_attr("btn btn-primary") == "btn btn-primary"
+    assert escape_attr("\" onmouseover=\"alert(1)") == "&quot; onmouseover=&quot;alert(1)"
+    assert escape_attr("`backtick`") == "&#96;backtick&#96;"
+    assert escape_attr("line1\nline2\r\t'<>\"&") == "line1&#10;line2&#13;&#9;&#39;&lt;&gt;&quot;&amp;"
+}
+
+test "escape_url blocks unsafe schemes" {
+    assert escape_url("javascript:alert(1)") == "about:invalid"
+    assert escape_url("JaVaScRiPt:alert(1)") == "about:invalid"
+    assert escape_url("  \t\njavascript:alert(1)") == "about:invalid"
+    assert escape_url("java\tscript:alert(1)") == "about:invalid"
+    assert escape_url("java\nscript:alert(1)") == "about:invalid"
+    assert escape_url("vbscript:msgbox(1)") == "about:invalid"
+    assert escape_url("data:text/html,<script>alert(1)</script>") == "about:invalid"
+    assert escape_url("blob:https://example.com/123") == "about:invalid"
+    assert escape_url("file:///etc/passwd") == "about:invalid"
+}
+
+test "escape_url allows safe urls and escapes attributes" {
+    assert escape_url("") == ""
+    assert escape_url("   ") == ""
+    assert escape_url("https://example.com?a=1&b=2") == "https://example.com?a=1&amp;b=2"
+    assert escape_url("  http://example.com/path  ") == "http://example.com/path"
+    assert escape_url("/relative/path") == "/relative/path"
+    assert escape_url("./sub/page") == "./sub/page"
+    assert escape_url("../parent") == "../parent"
+    assert escape_url("#section") == "#section"
+    assert escape_url("?q=1&p=2") == "?q=1&amp;p=2"
+    assert escape_url("mailto:a@b.com") == "mailto:a@b.com"
+    assert escape_url("tel:+123") == "tel:+123"
+    assert escape_url("/search?q=\"xss\"") == "/search?q=&quot;xss&quot;"
+}
+
+test "escape_js prevents script breakout and injection" {
+    assert escape_js("") == ""
+    assert escape_js("hello world") == "hello world"
+    assert escape_js("</script><script>alert(1)</script>") == "\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e"
+    assert escape_js("a\\b\"c'd&e\nf\rg\th") == "a\\\\b\\\"c\\'d\\u0026e\\nf\\rg\\th"
+}
+
+test "escape_css prevents style breakout and expression injection" {
+    assert escape_css("") == ""
+    assert escape_css("12px solid red") == "12px solid red"
+    assert escape_css("</style><script>alert(1)</script>") == "\\3c /style\\3e \\3c script\\3e alert\\28 1\\29 \\3c /script\\3e "
+    assert escape_css("expression(alert(1))") == "expression\\28 alert\\28 1\\29 \\29 "
+    assert escape_css("a; b{c:\"d\"'e'\\f}\n\r") == "a\\3b  b\\7b c:\\22 d\\22 \\27 e\\27 \\5c f\\7d \\a \\d "
+}
+
+test "attrs safe names, spread rendering, url sanitization, and boolean flags" {
+    assert is_safe_attr_name("id")
+    assert is_safe_attr_name("data-user-id")
+    assert is_safe_attr_name("hx-post")
+    assert is_safe_attr_name("xlink:href")
+    assert !is_safe_attr_name("")
+    assert !is_safe_attr_name("on click")
+    assert !is_safe_attr_name("a=b")
+    assert !is_safe_attr_name("x>y")
+    assert !is_safe_attr_name("x\"y")
+    assert !is_safe_attr_name("x/y")
+    assert !is_safe_attr_name("a\nb")
+
+    let a = Attrs.new()
+    a.set("id", "btn-1")
+    a.set("href", "javascript:alert(1)")
+    a.set("data-url", "https://example.com?x=1&y=2")
+    a.set("bad=\"attr\"", "nope")
+    a.set("title", "Say \"Hi\"")
+    a.flag("disabled", true)
+    a.flag("hidden", false)
+
+    let w = Writer.new()
+    write_attrs(mut w, a)?
+    write_bool_attr(mut w, "autofocus", true)?
+    write_bool_attr(mut w, "readonly", false)?
+    write_bool_attr(mut w, "bad>name", true)?
+
+    assert Writer.into_str(move w) == " id=\"btn-1\" href=\"about:invalid\" data-url=\"https://example.com?x=1&amp;y=2\" title=\"Say &quot;Hi&quot;\" disabled autofocus"
+}
+
+test "htmx headers and builders" {
+    assert HX_REQUEST == "HX-Request"
+    assert HX_TARGET == "HX-Target"
+    assert HX_TRIGGER == "HX-Trigger"
+    assert HX_CURRENT_URL == "HX-Current-URL"
+    assert HX_REDIRECT == "HX-Redirect"
+    assert HX_RETARGET == "HX-Retarget"
+    assert HX_RESWAP == "HX-Reswap"
+    assert HX_REFRESH == "HX-Refresh"
+    assert HX_PUSH_URL == "HX-Push-Url"
+    assert HX_TRIGGER_AFTER_SWAP == "HX-Trigger-After-Swap"
+
+    assert is_htmx_request(.Some("true"))
+    assert !is_htmx_request(.Some("false"))
+    assert !is_htmx_request(.None)
+
+    let a = htmx_attrs()
+    hx_post(mut a, "/items/create")
+    hx_target(mut a, "#list")
+    hx_swap(mut a, "beforeend")
+    hx_trigger(mut a, "click")
+    hx_boost(mut a, true)
+    hx_ext(mut a, "sse")
+    sse_connect(mut a, "/events")
+    sse_swap(mut a, "message")
+
+    let w = Writer.new()
+    write_attrs(mut w, a)?
+    assert Writer.into_str(move w) == " hx-post=\"/items/create\" hx-target=\"#list\" hx-swap=\"beforeend\" hx-trigger=\"click\" hx-boost=\"true\" hx-ext=\"sse\" sse-connect=\"/events\" sse-swap=\"message\""
+}

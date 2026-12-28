@@ -1,0 +1,59 @@
+namespace btempl
+
+service Csrf {
+    fn token() -> str
+}
+
+layer Csrf.Fixed: Csrf {
+    fn token() -> str {
+        "fixed-csrf-token-42"
+    }
+}
+
+service Clock {
+    fn now_iso() -> str
+}
+
+layer Clock.Fixed: Clock {
+    fn now_iso() -> str {
+        "2026-12-28T10:00:00Z"
+    }
+}
+
+priv fn render_form(mut w: Writer, action: str) needs { Csrf, Clock } fails { std.sys.IoError } {
+    w.write_str("<form method=\"post\" action=\"")?
+    write_escaped_url(mut w, action)?
+    w.write_str("\"><input type=\"hidden\" name=\"csrf\" value=\"")?
+    write_escaped_attr(mut w, Csrf.token())?
+    w.write_str("\"><time>")?
+    write_escaped_html(mut w, Clock.now_iso())?
+    w.write_str("</time></form>")?
+}
+
+priv fn render_layout(mut w: Writer, title: str, children: (mut Writer) -> () fails E) fails { std.sys.IoError, E } {
+    w.write_str("<!doctype html><html><head><title>")?
+    write_escaped_html(mut w, title)?
+    w.write_str("</title></head><body>")?
+    children(mut w)?
+    w.write_str("</body></html>")?
+}
+
+test "provide deterministic template rendering" {
+    provide { Csrf.Fixed, Clock.Fixed } {
+        let w = Writer.with_capacity(256)
+        render_form(mut w, "/submit?a=1&b=2")?
+        let got = Writer.into_str(move w)
+        assert got == "<form method=\"post\" action=\"/submit?a=1&amp;b=2\"><input type=\"hidden\" name=\"csrf\" value=\"fixed-csrf-token-42\"><time>2026-12-28T10:00:00Z</time></form>"
+    }
+}
+
+test "provide layout composition with xss protection" {
+    provide { Csrf.Fixed, Clock.Fixed } {
+        let w = Writer.with_capacity(512)
+        render_layout(mut w, "Home <script>alert(1)</script>") { mut out =>
+            render_form(mut out, "javascript:alert(1)")?
+        }?
+        let got = Writer.into_str(move w)
+        assert got == "<!doctype html><html><head><title>Home &lt;script&gt;alert(1)&lt;/script&gt;</title></head><body><form method=\"post\" action=\"about:invalid\"><input type=\"hidden\" name=\"csrf\" value=\"fixed-csrf-token-42\"><time>2026-12-28T10:00:00Z</time></form></body></html>"
+    }
+}

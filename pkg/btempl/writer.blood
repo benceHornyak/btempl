@@ -1,0 +1,62 @@
+namespace btempl
+
+/// Zero-GC streaming byte buffer writer for HTML template rendering.
+pub struct Writer {
+    priv buf: std.bytes.Bytes
+}
+
+pub fn Writer.new() -> Writer {
+    Writer { buf: std.bytes.Bytes.new() }
+}
+
+pub fn Writer.with_capacity(cap: u64) -> Writer {
+    Writer { buf: std.bytes.Bytes.with_capacity(cap) }
+}
+
+pub fn Writer.len(w: Writer) -> u64 {
+    w.buf.len()
+}
+
+pub fn Writer.is_empty(w: Writer) -> bool {
+    w.buf.is_empty()
+}
+
+pub fn Writer.clear(mut w: Writer) {
+    w.buf.clear()
+}
+
+pub fn Writer.write_str(mut w: Writer, s: str) fails { std.sys.IoError } {
+    w.buf.push_str(s)
+}
+
+pub fn Writer.write_str_range(mut w: Writer, s: str, from: u64, count: u64) fails { std.sys.IoError } {
+    w.buf.push_str_range(s, from, count)
+}
+
+pub fn Writer.write_bytes(mut w: Writer, b: [u8]) fails { std.sys.IoError } {
+    w.buf.push_bytes(b)
+}
+
+pub fn Writer.write_byte(mut w: Writer, b: u8) fails { std.sys.IoError } {
+    w.buf.push_byte(b)
+}
+
+pub fn Writer.write_u64(mut w: Writer, n: u64) fails { std.sys.IoError } {
+    w.buf.push_u64(n)
+}
+
+pub fn Writer.write_i64(mut w: Writer, n: i64) fails { std.sys.IoError } {
+    w.buf.push_i64(n)
+}
+
+pub fn Writer.as_bytes(w: Writer) -> [u8] {
+    w.buf.view_of()
+}
+
+pub fn Writer.to_str(w: Writer) -> str {
+    w.buf.to_str() ?? ""
+}
+
+pub fn Writer.into_str(move w: Writer) -> str {
+    std.bytes.Bytes.into_str(move w.buf) ?? ""
+}
