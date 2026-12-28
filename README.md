@@ -4,7 +4,7 @@
 
 Templates live in `.btempl` files and compile ahead-of-time into idiomatic, type-checked `*_templ.blood` source files with static HTML coalescing, context-aware XSS escaping, and first-class Blood `needs` / `fails` / `provide` integration.
 
-[Docs Site](./docs/) · [Benchmarks](./BENCHMARKS.md) · [VS Code Extension](./editors/vscode/) · [Agent Skill](./skills/btempl/SKILL.md) · [Go `templ` Ports](./examples/templ-ports/) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
+[Docs & Live Playground](https://bencehornyak.github.io/btempl/) · [Benchmarks](./BENCHMARKS.md) · [VS Code Extension](./editors/vscode/) · [Agent Skill](./skills/btempl/SKILL.md) · [Go `templ` Ports](./examples/templ-ports/) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
 
 ---
 
