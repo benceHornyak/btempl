@@ -16,6 +16,8 @@ Ahead-of-time HTML templating compiler (`btempl` v1.0.0) and zero-GC streaming r
 | Write | Not |
 |---|---|
 | `pub templ Card(title: str) needs { web.Csrf } fails { AppError } { ... }` | `fails` before `needs` or adding `mut w: btempl.Writer` manually |
+| `pub templ DataList<T: btempl.Render>(rows: Vec<T>) { ... }` / `pub templ User.Card(u: User)` | duplicating templates per type |
+| `{ count }` / `{ user.name }` / `{ is_ok }` (uses zero-alloc `btempl.Render`) | `{ std.text.show(count) }` (allocates a temp string) |
 | `{ children... }` inside a layout template | declaring a `children` param manually (auto-injected) |
 | `disabled?={ locked }`, `checked?={ todo.done }` | `disabled={ locked }` (renders `disabled="true"`) |
 | `{ attrs... }` on an element tag | `...attrs` or `{...attrs}` |
@@ -40,14 +42,23 @@ btempl.Writer (zero-GC wrapper around std.bytes.Bytes; reuse via .clear() for 0 
   mut (all fails { std.sys.IoError }):
     .write_str(str) | .write_str_range(str, from: u64, count: u64)
     .write_bytes([u8]) | .write_byte(u8) | .write_u64(u64) | .write_i64(i64)
+  Chunked O(1)-memory streaming:
+    .flush_if_full(threshold: u64, sink: ([u8]) -> () fails E) fails E
+    .flush_all(sink: ([u8]) -> () fails E) fails E
 
-Context-aware streaming escapers (0 allocs, bulk-copy safe runs; fails { std.sys.IoError }):
+Zero-alloc Render trait & CSP nonces:
+  trait Render { fn render_escaped(v: Self, mut w: Writer) fails { std.sys.IoError } }
+  Impls: str, u8..u64, i8..i64, bool | write_rendered<T: Render>(mut w: Writer, v: T)
+  service CspNonce { fn nonce() -> str } | layer CspNonce.Fixed | write_nonce_attr(mut w) needs { CspNonce }
+
+Context-aware SIMD streaming escapers (0 allocs, find_stop_nibble; fails { std.sys.IoError }):
   write_escaped_html(mut w: Writer, s: str)  // escapes & < > " '
-  write_escaped_attr(mut w: Writer, s: str)  // escapes & < > " ' ` \n \r \t
+  write_escaped_attr(mut w: Writer, s: str)  // escapes & < > " ' ` \n \r \t \0
   write_escaped_url(mut w: Writer, s: str)   // allows relative, http/https/mailto/tel; else "about:invalid"
-  write_escaped_js(mut w: Writer, s: str)    // escapes \ " ' < > & \n \r \t
-  write_escaped_css(mut w: Writer, s: str)   // CSS hex-escapes < > " ' \ ( ) ; { } \n \r
-  Allocating variants (-> str): escape_html, escape_attr, escape_url, escape_js, escape_css
+  write_escaped_js(mut w: Writer, s: str)    // escapes \ " ' < > & \n \r \t \0 U+2028/2029
+  write_escaped_json_script(mut w, json: str)// safe JSON inside <script> (escapes < > & U+2028/2029)
+  write_escaped_css(mut w: Writer, s: str)   // CSS hex-escapes < > " ' \ ( ) ; { } \n \r \0
+  Allocating variants (-> str): escape_html, escape_attr, escape_url, escape_js, escape_json_script, escape_css
 
 Safe attribute spreads (btempl.Attr / btempl.Attrs):
   Attrs.new() -> Attrs | mut .set(name: str, value: str) | mut .flag(name: str, enabled: bool)
@@ -68,8 +79,12 @@ HTMX & SSE helpers:
 ## CLI Commands
 
 ```bash
-# Build btempl from source
+# One-line install (or build from source)
+curl -fsSL https://raw.githubusercontent.com/benceHornyak/btempl/main/install.sh | sh
 blood build btempl_cli.main -o ./btempl
+
+# Scaffold a new Blood + HTMX + btempl app
+btempl init [dir] [--name=<pkg>]
 
 # Compile .btempl -> *_templ.blood (path defaults to ".")
 btempl generate [path]

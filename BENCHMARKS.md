@@ -1,6 +1,6 @@
 # Benchmarks
 
-`btempl` compiles `.btempl` templates ahead-of-time into native Blood code with static HTML coalescing and a zero-GC streaming writer (`btempl.Writer`). Across five real-world Go `a-h/templ` repository ports, `btempl` renders **2.41×–6.35× faster** than Go `github.com/a-h/templ v0.3.1118` with **0 allocations and 0 heap bytes per iteration**.
+`btempl` compiles `.btempl` templates ahead-of-time into native Blood code with static HTML coalescing, SIMD `find_stop_nibble` escaping, and a zero-GC streaming writer (`btempl.Writer`). Across five real-world Go `a-h/templ` repository ports, `btempl` renders **4.97×–7.48× faster** than Go `github.com/a-h/templ v0.3.1118` with **0 allocations and 0 heap bytes per iteration** (verified with Blood's `@budget(max_heap_allocs: 0)`).
 
 ---
 
@@ -20,66 +20,63 @@ Each benchmark ports a real-world Go `templ` template from public GitHub reposit
 
 | Benchmark (Source Repo) | `btempl` (Blood `0.0.23`) | `a-h/templ` (`v0.3.1118`, Go `1.26.0`) | Speedup |
 |---|---:|---:|---:|
-| **`shadcn-templ` UI** (`axadrn/shadcn-templ`) | **244.4 ns** (0 allocs, 0 B) | 1,550.9 ns (53 allocs, 1,786 B) | **6.35× faster** |
-| **`a-h/templ` Official** (`a-h/templ/benchmarks/templ/template.templ`, 20 items) | **1,039.8 ns** (0 allocs, 0 B) | 3,567.4 ns (92 allocs, 4,163 B) | **3.43× faster** |
-| **`a-h/templ` Blog** (`a-h/templ/examples/blog`, 15 posts + Layout) | **3,016.6 ns** (0 allocs, 0 B) | 7,263.2 ns (209 allocs, 5,693 B) | **2.41× faster** |
-| **`todo-go-htmx`** (`kkoutsilis/todo-go-htmx` / `emarifer/go-echo-templ-htmx`, 50 rows) | **3,492.0 ns** (0 allocs, 0 B) | 13,364.4 ns (555 allocs, 12,901 B) | **3.83× faster** |
-| **`conduit-go-htmx`** (`BerkeleyTrue/conduit-go-htmx`, 20 articles × 3 tags) | **6,021.0 ns** (0 allocs, 0 B) | 19,239.9 ns (564 allocs, 14,028 B) | **3.20× faster** |
+| **`shadcn-templ` UI** (`axadrn/shadcn-templ`) | **209.3 ns** (0 allocs, 0 B) | 1,550.9 ns (53 allocs, 1,786 B) | **7.41× faster** |
+| **`a-h/templ` Official** (`a-h/templ/benchmarks/templ/template.templ`, 20 items) | **704.2 ns** (0 allocs, 0 B) | 3,567.4 ns (92 allocs, 4,163 B) | **5.07× faster** |
+| **`a-h/templ` Blog** (`a-h/templ/examples/blog`, 15 posts + Layout) | **1,460.0 ns** (0 allocs, 0 B) | 7,263.2 ns (209 allocs, 5,693 B) | **4.97× faster** |
+| **`todo-go-htmx`** (`kkoutsilis/todo-go-htmx` / `emarifer/go-echo-templ-htmx`, 50 rows) | **1,972.4 ns** (0 allocs, 0 B) | 13,364.4 ns (555 allocs, 12,901 B) | **6.78× faster** |
+| **`conduit-go-htmx`** (`BerkeleyTrue/conduit-go-htmx`, 20 articles × 3 tags) | **2,572.2 ns** (0 allocs, 0 B) | 19,239.9 ns (564 allocs, 14,028 B) | **7.48× faster** |
 
 ---
 
-## All 12 Benchmarks × 10 Samples
+## All 13 Benchmarks × 10 Samples
 
-Complete `blood bench --samples=10` results covering runtime rendering, HTML escaping, source map lookup, and the full compiler/formatter pipeline (`ns/iter` for timing):
+Complete `blood bench --samples=10` results covering runtime rendering, `pkg/btempl_ui` 10-component composition, SIMD HTML escaping, line-indexed binary-search source map lookup, and the full compiler/formatter pipeline (`ns/iter` for timing):
 
 | Benchmark | Mean (ns) | Median (ns) | Min (ns) | p95 (ns) | Max (ns) | Stddev (ns) | Allocs/iter | Heap B/iter | Peak RSS |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `templ_ports.bench_port_shadcn_ui` | 244.4 | 244.2 | 243.0 | 246.8 | 246.8 | 1.4 | 0 | 0 B | 1.7 MiB |
-| `btempl_cli.bench.bench_escape_html_streaming` | 522.5 | 522.8 | 518.1 | 523.7 | 523.7 | 1.6 | 0 | 0 B | 1.7 MiB |
-| `templ_ports.bench_port_ah_templ_official` | 1,039.8 | 1,038.9 | 1,038.7 | 1,046.4 | 1,046.4 | 2.2 | 0 | 0 B | 1.7 MiB |
-| `templ_ports.bench_port_ah_blog` | 3,016.6 | 3,024.0 | 2,918.1 | 3,061.9 | 3,061.9 | 41.7 | 0 | 0 B | 1.8 MiB |
-| `templ_ports.bench_port_todo_htmx_50` | 3,492.0 | 3,489.9 | 3,480.5 | 3,502.5 | 3,502.5 | 7.5 | 0 | 0 B | 1.9 MiB |
-| `templ_ports.bench_port_conduit_feed_20` | 6,021.0 | 6,006.0 | 5,967.1 | 6,120.9 | 6,120.9 | 44.6 | 0 | 0 B | 1.8 MiB |
-| `btempl_cli.bench.bench_sourcemap_lookup` | 6,129.1 | 6,135.1 | 6,029.3 | 6,162.8 | 6,162.8 | 34.7 | 0 | 0 B | 2.1 MiB |
-| `btempl_cli.bench.bench_codegen_template` | 17,199.7 | 16,674.7 | 14,824.2 | 20,948.4 | 20,948.4 | 1,956.9 | 262 | 45,736 B | 2.2 MiB |
-| `btempl_cli.bench.bench_lex_template` | 17,909.7 | 17,907.0 | 17,855.5 | 17,981.9 | 17,981.9 | 31.1 | 21 | 337,240 B | 2.1 MiB |
-| `btempl_cli.bench.bench_parse_template` | 26,579.6 | 26,575.4 | 26,512.0 | 26,645.0 | 26,645.0 | 46.5 | 480 | 797,048 B | 2.1 MiB |
-| `btempl_cli.bench.bench_format_template` | 34,435.1 | 34,487.5 | 34,146.3 | 34,581.2 | 34,581.2 | 124.2 | 649 | 826,328 B | 2.2 MiB |
-| `btempl_cli.bench.bench_full_compile_pipeline` | 41,194.9 | 41,202.6 | 40,986.3 | 41,331.7 | 41,331.7 | 109.9 | 742 | 842,784 B | 2.2 MiB |
+| `templ_ports.bench_port_shadcn_ui` | 209.3 | 208.9 | 208.6 | 210.7 | 210.7 | 0.8 | 0 | 0 B | 1.7 MiB |
+| `btempl_cli.bench.bench_escape_html_streaming` | 286.3 | 286.2 | 283.6 | 292.5 | 292.5 | 2.4 | 0 | 0 B | 1.7 MiB |
+| `btempl_cli.bench.bench_sourcemap_lookup` | 413.5 | 403.0 | 401.8 | 459.8 | 459.8 | 18.2 | 0 | 0 B | 2.1 MiB |
+| `templ_ports.bench_port_ah_templ_official` | 704.2 | 701.5 | 699.7 | 720.0 | 720.0 | 5.9 | 0 | 0 B | 1.8 MiB |
+| `btempl_ui.bench_btempl_ui_kit` | 1,123.6 | 1,124.0 | 1,119.1 | 1,127.5 | 1,127.5 | 2.8 | 0 | 0 B | 1.7 MiB |
+| `templ_ports.bench_port_ah_blog` | 1,460.0 | 1,408.9 | 1,325.5 | 1,876.1 | 1,876.1 | 147.9 | 0 | 0 B | 1.8 MiB |
+| `templ_ports.bench_port_todo_htmx_50` | 1,972.4 | 1,972.3 | 1,965.7 | 1,981.5 | 1,981.5 | 5.5 | 0 | 0 B | 1.8 MiB |
+| `templ_ports.bench_port_conduit_feed_20` | 2,572.2 | 2,572.7 | 2,561.7 | 2,581.1 | 2,581.1 | 6.2 | 0 | 0 B | 1.8 MiB |
+| `btempl_cli.bench.bench_lex_template` | 12,772.2 | 12,752.5 | 12,719.3 | 12,877.5 | 12,877.5 | 48.5 | 21 | 337,240 B | 2.1 MiB |
+| `btempl_cli.bench.bench_parse_template` | 15,090.8 | 15,100.3 | 15,031.7 | 15,184.7 | 15,184.7 | 51.7 | 149 | 122,632 B | 2.1 MiB |
+| `btempl_cli.bench.bench_codegen_template` | 22,692.1 | 21,982.4 | 18,892.9 | 29,041.7 | 29,041.7 | 3,177.2 | 211 | 47,816 B | 2.3 MiB |
+| `btempl_cli.bench.bench_format_template` | 24,258.5 | 24,279.5 | 24,148.1 | 24,435.2 | 24,435.2 | 92.7 | 313 | 153,120 B | 2.2 MiB |
+| `btempl_cli.bench.bench_full_compile_pipeline` | 30,882.1 | 30,886.2 | 30,802.2 | 30,986.5 | 30,986.5 | 59.6 | 360 | 170,448 B | 2.3 MiB |
 
 ---
 
-## Why `btempl` Achieves 2.4×–6.35× Speedup & 0 Allocs/Iter
+## Why `btempl` Achieves 4.97×–7.48× Speedup & 0 Allocs/Iter
 
-1. **Zero-Allocation Streaming & Reusable `btempl.Writer`:**
-   Templates write directly into a caller-owned `mut w: btempl.Writer` backed by `std.bytes.Bytes` with no per-component interface boxing, no `context.Context` allocation or lookup, and no `sync.Pool` overhead. In Go `templ`, every nested component call constructs a `templ.ComponentFunc` closure and passes through `io.Writer` interface dispatch, causing 53–564 heap allocations per render across these workloads.
-2. **Direct Monomorphic Function Calls:**
-   `@Component(args...)` compiles to a direct static Blood function call `Component(mut w, args...)?` and `{ children... }` passes a direct stack-friendly closure, allowing LLVM `-O3` to inline small UI primitives (such as `shadcn-templ` badges, buttons, and cards) completely.
-3. **Aggressive Static HTML Coalescing:**
-   Adjacent static tags, attributes, whitespace, and text nodes are merged at compile time into a single `w.write_str("...")?` bulk `memcpy`, minimizing write calls in tight loops.
-4. **Bulk-Span Escaping (`write_escaped_html`, `write_escaped_attr`, `write_escaped_url`):**
-   Escapers scan byte slices and flush contiguous safe spans in a single bulk copy rather than writing byte-by-byte or allocating intermediate escaped strings (e.g., Go's `html.EscapeString` returns a newly allocated `string`).
+1. **SIMD Nibble-Mask Escaping (`std.bytes.find_stop_nibble`):**
+   `write_escaped_html`, `write_escaped_attr`, and `write_escaped_json_script` scan input bytes with compile-time 16-byte SIMD nibble masks and flush contiguous safe spans in a single bulk `memcpy` — skipping straight to a single copy when no HTML-special bytes appear.
+2. **Zero-Allocation Streaming & `btempl.Render` Trait:**
+   Templates write directly into a caller-owned `mut w: btempl.Writer` backed by `std.bytes.Bytes` with no per-component interface boxing, no `context.Context` allocation, and no `sync.Pool` overhead. Numbers and booleans render directly via `btempl.Render` (`w.write_u64`/`w.write_i64`) without intermediate string allocations. In Go `templ`, every nested component constructs a `templ.ComponentFunc` closure and dispatches through `io.Writer`, causing 53–564 heap allocations per render.
+3. **Direct Monomorphic Function Calls:**
+   `@Component(args...)` compiles to a direct static Blood function call `Component(mut w, args...)?` and `{ children... }` passes a direct stack-friendly closure, allowing LLVM `-O3` to inline UI primitives completely.
+4. **Aggressive Static HTML Coalescing & O(1) Line-Indexed SourceMaps:**
+   Adjacent static markup folds into a single `w.write_str("...")?` at compile time, while `SourceMap` lookups use O(1) line-bucket slicing + O(log K) binary search (`413.5 ns` vs `6,129 ns` naive linear scan — **14.8× faster**).
 5. **No Garbage Collector & Tiny Footprint:**
-   Blood compiles to native code via LLVM `-O3` with deterministic memory management and no GC write barriers or pause jitter, keeping peak RSS around **1.7–2.2 MiB** across the entire benchmark suite.
+   Blood compiles to native code via LLVM `-O3` with deterministic memory management and no GC pause jitter, keeping peak RSS around **1.7–2.3 MiB** across the entire suite.
 
 ---
 
 ## Reproducing the Benchmarks
 
-Run all 12 workspace benchmarks with 10 samples from the repository root:
+Run all 13 workspace benchmarks with 10 samples from the repository root:
 
 ```bash
 blood bench --samples=10
 ```
 
-Run only the 5 Go `templ` port benchmarks:
+Run individual suites:
 
 ```bash
 blood bench --samples=10 templ_ports
-```
-
-Run only the compiler, formatter, escaper, and source-map benchmarks:
-
-```bash
+blood bench --samples=10 btempl_ui
 blood bench --samples=10 btempl_cli
 ```

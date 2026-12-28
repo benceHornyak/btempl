@@ -24,17 +24,17 @@ Options: `--version v1.0.0`, `--dir /usr/local/bin`, `--from-source`.
 
 ## Performance vs Go `templ`
 
-On Apple M4 (`darwin/arm64`, Blood `0.0.23 -O3` vs Go `1.26.0` + `github.com/a-h/templ v0.3.1118`, 10 samples), `btempl` renders **2.41×–6.35× faster** with **0 allocations and 0 heap bytes per iteration** across 5 real-world Go `templ` repository ports in [`examples/templ-ports/`](./examples/templ-ports/):
+On Apple M4 (`darwin/arm64`, Blood `0.0.23 -O3` vs Go `1.26.0` + `github.com/a-h/templ v0.3.1118`, 10 samples), `btempl` renders **4.97×–7.48× faster** with **0 allocations and 0 heap bytes per iteration** (verified via `@budget(max_heap_allocs: 0)`) across 5 real-world Go `templ` repository ports in [`examples/templ-ports/`](./examples/templ-ports/):
 
 | Benchmark | `btempl` (Blood `0.0.23`) | Go `a-h/templ` (`v0.3.1118`) | Speedup |
 |---|---:|---:|---:|
-| **`shadcn-templ` UI** (`axadrn/shadcn-templ`) | **244.4 ns** (0 allocs, 0 B) | 1,550.9 ns (53 allocs, 1,786 B) | **6.35× faster** |
-| **`a-h/templ` Official** (20 items) | **1,039.8 ns** (0 allocs, 0 B) | 3,567.4 ns (92 allocs, 4,163 B) | **3.43× faster** |
-| **`a-h/templ` Blog** (15 posts + Layout) | **3,016.6 ns** (0 allocs, 0 B) | 7,263.2 ns (209 allocs, 5,693 B) | **2.41× faster** |
-| **`todo-go-htmx`** (50 rows) | **3,492.0 ns** (0 allocs, 0 B) | 13,364.4 ns (555 allocs, 12,901 B) | **3.83× faster** |
-| **`conduit-go-htmx`** (20 articles × 3 tags) | **6,021.0 ns** (0 allocs, 0 B) | 19,239.9 ns (564 allocs, 14,028 B) | **3.20× faster** |
+| **`shadcn-templ` UI** (`axadrn/shadcn-templ`) | **209.3 ns** (0 allocs, 0 B) | 1,550.9 ns (53 allocs, 1,786 B) | **7.41× faster** |
+| **`a-h/templ` Official** (20 items) | **704.2 ns** (0 allocs, 0 B) | 3,567.4 ns (92 allocs, 4,163 B) | **5.07× faster** |
+| **`a-h/templ` Blog** (15 posts + Layout) | **1,460.0 ns** (0 allocs, 0 B) | 7,263.2 ns (209 allocs, 5,693 B) | **4.97× faster** |
+| **`todo-go-htmx`** (50 rows) | **1,972.4 ns** (0 allocs, 0 B) | 13,364.4 ns (555 allocs, 12,901 B) | **6.78× faster** |
+| **`conduit-go-htmx`** (20 articles × 3 tags) | **2,572.2 ns** (0 allocs, 0 B) | 19,239.9 ns (564 allocs, 14,028 B) | **7.48× faster** |
 
-See [BENCHMARKS.md](./BENCHMARKS.md) for full methodology, all 12 benchmarks × 10 samples, and reproduction commands.
+See [BENCHMARKS.md](./BENCHMARKS.md) for full methodology, all 13 benchmarks × 10 samples (including the 10-component `pkg/btempl_ui` kit at **1,123.6 ns** / 0 allocs and full 4.5 KB template compilation in **30.9 µs**), and reproduction commands.
 
 ---
 
