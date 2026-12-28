@@ -411,3 +411,175 @@ test "lsp: run_stdio processes framed initialize and exit over captured stdio" {
         assert (cur.field("result")?.field("serverInfo")?.field("name")?.as_str()?) == "btempl-lsp"
     }
 }
+
+// ============================================================================
+// 9. handle_server_message tests (publishDiagnostics, definition, hover, passthrough)
+// ============================================================================
+
+test "lsp: handle_server_message translates publishDiagnostics for _templ.blood and passes through plain .blood" {
+    let session = ProxySession.new()
+    let btempl_uri = "file:///app/views/banner.btempl"
+    // Line 3: `    <p>{ headline }</p>` -> `headline` is col 9..17 (0-indexed).
+    let src = "namespace app.views\n\npub templ Banner(headline: str) {\n    <p>{ headline }</p>\n}\n"
+
+    let blood_uri = match session.sync_document(btempl_uri, src) {
+        .Synced { blood_uri, .. } => blood_uri
+        .ParseDiag { .. } => {
+            assert false
+            ""
+        }
+    }
+
+    let btempl_start = LspPosition { line: 3, character: 9 }
+    let btempl_end = LspPosition { line: 3, character: 17 }
+    let .Some(gen_start) = session.translate_pos_to_blood(btempl_uri, btempl_start) else {
+        assert false
+        return
+    }
+    let .Some(gen_end) = session.translate_pos_to_blood(btempl_uri, btempl_end) else {
+        assert false
+        return
+    }
+
+    let server_diag_msg = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"${blood_uri}\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":${gen_start.line},\"character\":${gen_start.character}},\"end\":{\"line\":${gen_end.line},\"character\":${gen_end.character}}},\"severity\":1,\"source\":\"blood\",\"message\":\"type mismatch\"}]}}"
+    let translated = session.handle_server_message(server_diag_msg)
+
+    let cur = std.json.Cursor.new(translated)
+    assert (cur.field("method")?.as_str()?) == "textDocument/publishDiagnostics"
+    let params = cur.field("params")?
+    assert (params.field("uri")?.as_str()?) == btempl_uri
+    let first_diag = params.field("diagnostics")?.index(0)?
+    let mapped_range = first_diag.field("range")?
+    assert (mapped_range.field("start")?.field("line")?.as_u64()?) == 3
+    assert (mapped_range.field("start")?.field("character")?.as_u64()?) == 9
+    assert (mapped_range.field("end")?.field("line")?.as_u64()?) == 3
+    assert (mapped_range.field("end")?.field("character")?.as_u64()?) == 17
+    assert (first_diag.field("message")?.as_str()?) == "type mismatch"
+
+    // Non-template `.blood` URI diagnostics pass through verbatim.
+    let plain_diag_msg = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///app/models.blood\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":5,\"character\":2},\"end\":{\"line\":5,\"character\":10}},\"severity\":1,\"source\":\"blood\",\"message\":\"unused variable\"}]}}"
+    assert session.handle_server_message(plain_diag_msg) == plain_diag_msg
+}
+
+test "lsp: handle_server_message translates mixed definition responses and single Location" {
+    let session = ProxySession.new()
+    let btempl_uri = "file:///app/views/badge.btempl"
+    // Line 2: `pub templ Badge(label: str) {` -> `label` is col 16..21 (0-indexed).
+    let src = "namespace app.views\n\npub templ Badge(label: str) {\n    <span>{ label }</span>\n}\n"
+
+    let blood_uri = match session.sync_document(btempl_uri, src) {
+        .Synced { blood_uri, .. } => blood_uri
+        .ParseDiag { .. } => {
+            assert false
+            ""
+        }
+    }
+
+    let param_start = LspPosition { line: 2, character: 16 }
+    let param_end = LspPosition { line: 2, character: 21 }
+    let .Some(gen_start) = session.translate_pos_to_blood(btempl_uri, param_start) else {
+        assert false
+        return
+    }
+    let .Some(gen_end) = session.translate_pos_to_blood(btempl_uri, param_end) else {
+        assert false
+        return
+    }
+
+    // 1) Mixed Location[] containing a `_templ.blood` entry and an external `.blood` entry.
+    let mixed_def = "{\"jsonrpc\":\"2.0\",\"id\":10,\"result\":[{\"uri\":\"${blood_uri}\",\"range\":{\"start\":{\"line\":${gen_start.line},\"character\":${gen_start.character}},\"end\":{\"line\":${gen_end.line},\"character\":${gen_end.character}}}},{\"uri\":\"file:///app/types.blood\",\"range\":{\"start\":{\"line\":12,\"character\":4},\"end\":{\"line\":12,\"character\":9}}}]}"
+    let translated_arr = session.handle_server_message(mixed_def)
+    let arr_cur = std.json.Cursor.new(translated_arr)
+    assert (arr_cur.field("id")?.as_u64()?) == 10
+    let res_arr = arr_cur.field("result")?
+
+    let loc0 = res_arr.index(0)?
+    assert (loc0.field("uri")?.as_str()?) == btempl_uri
+    assert (loc0.field("range")?.field("start")?.field("line")?.as_u64()?) == 2
+    assert (loc0.field("range")?.field("start")?.field("character")?.as_u64()?) == 16
+    assert (loc0.field("range")?.field("end")?.field("line")?.as_u64()?) == 2
+    assert (loc0.field("range")?.field("end")?.field("character")?.as_u64()?) == 21
+
+    let loc1 = res_arr.index(1)?
+    assert (loc1.field("uri")?.as_str()?) == "file:///app/types.blood"
+    assert (loc1.field("range")?.field("start")?.field("line")?.as_u64()?) == 12
+    assert (loc1.field("range")?.field("start")?.field("character")?.as_u64()?) == 4
+
+    // 2) Single Location response for `_templ.blood`.
+    let single_def = "{\"jsonrpc\":\"2.0\",\"id\":11,\"result\":{\"uri\":\"${blood_uri}\",\"range\":{\"start\":{\"line\":${gen_start.line},\"character\":${gen_start.character}},\"end\":{\"line\":${gen_end.line},\"character\":${gen_end.character}}}}}"
+    let translated_single = session.handle_server_message(single_def)
+    let single_cur = std.json.Cursor.new(translated_single)
+    assert (single_cur.field("id")?.as_u64()?) == 11
+    assert (single_cur.field("result")?.field("uri")?.as_str()?) == btempl_uri
+    assert (single_cur.field("result")?.field("range")?.field("start")?.field("line")?.as_u64()?) == 2
+    assert (single_cur.field("result")?.field("range")?.field("start")?.field("character")?.as_u64()?) == 16
+
+    // 3) External-only Location[] passes through unchanged.
+    let ext_only = "{\"jsonrpc\":\"2.0\",\"id\":12,\"result\":[{\"uri\":\"file:///app/types.blood\",\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":5}}}]}"
+    assert session.handle_server_message(ext_only) == ext_only
+}
+
+test "lsp: handle_server_message translates hover response range and passes through unrelated messages" {
+    let session = ProxySession.new()
+    let btempl_uri = "file:///app/views/note.btempl"
+    // Line 3: `    <p>{ note }</p>` -> `note` is col 9..13 (0-indexed).
+    let did_open = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"${btempl_uri}\",\"languageId\":\"btempl\",\"version\":1,\"text\":\"namespace app.views\\n\\npub templ Note(note: str) {\\n    <p>{ note }</p>\\n}\\n\"}}}"
+    let _ = session.handle_client_message(did_open)
+
+    // Register pending hover request id 20 via handle_client_message.
+    let hover_req = "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"${btempl_uri}\"},\"position\":{\"line\":3,\"character\":9}}}"
+    let _ = session.handle_client_message(hover_req)
+
+    let .Some(gen_start) = session.translate_pos_to_blood(btempl_uri, LspPosition { line: 3, character: 9 }) else {
+        assert false
+        return
+    }
+    let .Some(gen_end) = session.translate_pos_to_blood(btempl_uri, LspPosition { line: 3, character: 13 }) else {
+        assert false
+        return
+    }
+
+    let hover_resp = "{\"jsonrpc\":\"2.0\",\"id\":20,\"result\":{\"contents\":\"note: str\",\"range\":{\"start\":{\"line\":${gen_start.line},\"character\":${gen_start.character}},\"end\":{\"line\":${gen_end.line},\"character\":${gen_end.character}}}}}"
+    let translated_hover = session.handle_server_message(hover_resp)
+    let hcur = std.json.Cursor.new(translated_hover)
+    assert (hcur.field("id")?.as_u64()?) == 20
+    let hres = hcur.field("result")?
+    assert (hres.field("contents")?.as_str()?) == "note: str"
+    assert (hres.field("range")?.field("start")?.field("line")?.as_u64()?) == 3
+    assert (hres.field("range")?.field("start")?.field("character")?.as_u64()?) == 9
+    assert (hres.field("range")?.field("end")?.field("line")?.as_u64()?) == 3
+    assert (hres.field("range")?.field("end")?.field("character")?.as_u64()?) == 13
+
+    // Passthrough messages (initialize result, shutdown null result, unknown notification).
+    let init_res = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"hoverProvider\":true}}}"
+    assert session.handle_server_message(init_res) == init_res
+
+    let null_res = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}"
+    assert session.handle_server_message(null_res) == null_res
+
+    let log_notif = "{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{\"type\":3,\"message\":\"ready\"}}"
+    assert session.handle_server_message(log_notif) == log_notif
+}
+
+test "lsp: run_stdio_with_backend falls back to local loop when blood_cmd is empty or none" {
+    provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let init_msg = encode_frame("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"initialize\",\"params\":{}}")
+        let exit_msg = encode_frame("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
+        let input = std.bytes.Bytes.new()
+        input.push_str(init_msg)
+        input.push_str(exit_msg)
+        std.sys.Stdio.Capture.feed(input.view_of())
+
+        let rc = run_stdio_with_backend("none")?
+        assert rc == 0
+
+        let out_bytes = std.sys.Stdio.Capture.stdout_bytes()
+        let .Some(frame) = decode_frame(out_bytes.view_of()) else {
+            assert false
+            return
+        }
+        let cur = std.json.Cursor.new(frame.body)
+        assert (cur.field("id")?.as_u64()?) == 9
+        assert (cur.field("result")?.field("serverInfo")?.field("name")?.as_str()?) == "btempl-lsp"
+    }
+}

@@ -1,6 +1,14 @@
 /// Command-line argument parsing and subcommand dispatch for the `btempl` CLI.
 namespace btempl_cli.cli
 
+/// Output mode for `btempl fmt`.
+@derive(Copy, std.Eq, std.Show)
+pub enum FmtMode {
+    Write,
+    Check,
+    Stdout,
+}
+
 /// Parsed CLI subcommand and its options.
 @derive(std.Eq, std.Show)
 pub enum Command {
@@ -13,8 +21,7 @@ pub enum Command {
     },
     Fmt {
         path: str,
-        check_only: bool,
-        to_stdout: bool,
+        mode: FmtMode,
     },
     Lsp {
         blood_cmd: str,
@@ -102,15 +109,14 @@ priv fn parse_generate_args(args: Vec<str>) -> Command fails { CliError } {
 priv fn parse_fmt_args(args: Vec<str>) -> Command fails { CliError } {
     let path = "."
     let has_path = false
-    let check_only = false
-    let to_stdout = false
+    let mode = FmtMode.Write
 
     for i in 1..args.len() {
         let arg = args[i]
         if arg == "--check" {
-            check_only = true
+            mode = FmtMode.Check
         } else if arg == "--stdout" {
-            to_stdout = true
+            mode = FmtMode.Stdout
         } else if arg.starts_with("-") {
             fail CliError { message: "unknown flag '${arg}' for fmt" }
         } else if !has_path {
@@ -123,8 +129,7 @@ priv fn parse_fmt_args(args: Vec<str>) -> Command fails { CliError } {
 
     .Fmt {
         path,
-        check_only,
-        to_stdout,
+        mode,
     }
 }
 
@@ -190,10 +195,10 @@ pub fn usage_text() -> str {
 }
 
 /// Formats `.btempl` files discovered under `path`.
-/// - `to_stdout`: writes formatted output to stdout without modifying files.
-/// - `check_only`: prints paths of unformatted files and returns `1` if any differ, else `0`.
-/// - default: writes formatted content in-place only when changed, returning `0` (or `1` on errors).
-pub fn run_fmt(path: str, check_only: bool, to_stdout: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+/// - `FmtMode.Stdout`: writes formatted output to stdout without modifying files.
+/// - `FmtMode.Check`: prints paths of unformatted files and returns `1` if any differ, else `0`.
+/// - `FmtMode.Write`: writes formatted content in-place only when changed, returning `0` (or `1` on errors).
+pub fn run_fmt(path: str, mode: FmtMode) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let files = btempl_cli.generate.discover_btempl_files(path)?
     let exit_code: u8 = 0
 
@@ -226,15 +231,21 @@ pub fn run_fmt(path: str, check_only: bool, to_stdout: bool) -> u8 needs { std.s
             continue
         }
 
-        if to_stdout {
-            std.sys.Stdio.write_out(formatted)?
-        } else if check_only {
-            if formatted != src {
-                std.sys.Stdio.write_out("${file_path}\n")?
-                exit_code = 1
+        match mode {
+            .Stdout => {
+                std.sys.Stdio.write_out(formatted)?
             }
-        } else if formatted != src {
-            std.sys.write_text(file_path, formatted)?
+            .Check => {
+                if formatted != src {
+                    std.sys.Stdio.write_out("${file_path}\n")?
+                    exit_code = 1
+                }
+            }
+            .Write => {
+                if formatted != src {
+                    std.sys.write_text(file_path, formatted)?
+                }
+            }
         }
     }
 
@@ -242,7 +253,7 @@ pub fn run_fmt(path: str, check_only: bool, to_stdout: bool) -> u8 needs { std.s
 }
 
 /// Executes a parsed `Command` and returns the process exit status (`0` on success, `1` on error).
-pub fn run_command(cmd: Command) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+pub fn run_command(cmd: Command) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     match cmd {
         .Help => {
             std.sys.Stdio.write_out(usage_text())?
@@ -253,10 +264,10 @@ pub fn run_command(cmd: Command) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.
             0
         }
         .Lsp { blood_cmd } => {
-            btempl_cli.lsp.run_stdio(blood_cmd)?
+            btempl_cli.lsp.run_stdio_with_backend(blood_cmd)?
         }
-        .Fmt { path, check_only, to_stdout } => {
-            run_fmt(path, check_only, to_stdout)?
+        .Fmt { path, mode } => {
+            run_fmt(path, mode)?
         }
         .Generate { path, watch, proxy_url, proxy_port, source_map } => {
             let opts = btempl_cli.generate.GenerateOptions {
@@ -267,9 +278,6 @@ pub fn run_command(cmd: Command) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.
                 std.sys.Stdio.write_out("btempl: ${stats.generated} generated, ${stats.skipped} skipped, ${stats.errors} errors\n")?
                 if stats.errors > 0 { 1 } else { 0 }
             } else {
-                let state = btempl_cli.generate.WatchState.new()
-                let initial = btempl_cli.generate.watch_poll_once(mut state, path, opts)?
-                std.sys.Stdio.write_out("btempl watch: ${initial.generated} generated, ${initial.skipped} skipped, ${initial.errors} errors (watching ${path})\n")?
                 match proxy_url {
                     .Some(url) => {
                         let target_opt: Option<btempl_cli.proxy.ProxyTarget> = try {
@@ -282,13 +290,16 @@ pub fn run_command(cmd: Command) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.
                         }
                         match target_opt {
                             .Some(target) => {
-                                btempl_cli.proxy.serve_proxy(proxy_port, target, 0)?
+                                btempl_cli.proxy.serve_proxy_live(proxy_port, target, path, opts)?
                                 0
                             }
                             .None => 1
                         }
                     }
                     .None => {
+                        let state = btempl_cli.generate.WatchState.new()
+                        let initial = btempl_cli.generate.watch_poll_once(mut state, path, opts)?
+                        std.sys.Stdio.write_out("btempl watch: ${initial.generated} generated, ${initial.skipped} skipped, ${initial.errors} errors (watching ${path})\n")?
                         while true {
                             std.sys.Clock.sleep(std.time.Duration { ns: 250000000 })
                             let poll = btempl_cli.generate.watch_poll_once(mut state, path, opts)?

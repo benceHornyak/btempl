@@ -157,3 +157,34 @@ test "is_html_content_type matches text/html case-insensitively" {
     assert !is_html_content_type("HTTP/1.1 200 OK\r\nContent-Type: text/plain")
     assert !is_html_content_type("HTTP/1.1 200 OK\r\nX-Custom: text/html")
 }
+
+test "ReloadHub tracks reload generations and formats SSE reload events" {
+    let hub = ReloadHub.new()
+    assert hub.current() == 0
+    assert hub.poll_reload_event(0) == .None
+
+    let g1 = hub.notify()
+    assert g1 == 1
+    assert hub.current() == 1
+    assert hub.poll_reload_event(0) == .Some((1, "event: reload\ndata: 1\n\n"))
+    assert hub.poll_reload_event(1) == .None
+
+    let g2 = hub.notify()
+    assert g2 == 2
+    assert hub.poll_reload_event(1) == .Some((2, "event: reload\ndata: 2\n\n"))
+}
+
+test "ReloadHub propagates notifications across concurrent tasks" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let hub = ReloadHub.new()
+        scope {
+            let producer = fork {
+                let _ = hub.notify()
+                let _ = hub.notify()
+            }
+            std.tasks.Task.join_ok(move producer)
+        }
+        assert hub.current() == 2
+        assert hub.poll_reload_event(0) == .Some((2, "event: reload\ndata: 2\n\n"))
+    }
+}

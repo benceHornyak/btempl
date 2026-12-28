@@ -48,8 +48,7 @@ test "cli: parse_args subcommands and flags" {
     }
     assert fmt_check == .Fmt {
         path: "src/views",
-        check_only: true,
-        to_stdout: false,
+        mode: .Check,
     }
 
     let fmt_stdout = parse_args(["fmt", "--stdout"]) catch {
@@ -60,8 +59,18 @@ test "cli: parse_args subcommands and flags" {
     }
     assert fmt_stdout == .Fmt {
         path: ".",
-        check_only: false,
-        to_stdout: true,
+        mode: .Stdout,
+    }
+
+    let fmt_write = parse_args(["fmt", "src/views"]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert fmt_write == .Fmt {
+        path: "src/views",
+        mode: .Write,
     }
 
     let lsp_custom = parse_args(["lsp", "--blood-cmd=/usr/local/bin/blood"]) catch {
@@ -223,22 +232,22 @@ test "cli: run_fmt check fails on messy file, formats in-place, then passes idem
         std.sys.write_text("fmt_app/card.btempl", messy)?
 
         // --check fails on unformatted file.
-        let check1 = run_fmt("fmt_app", true, false)?
+        let check1 = run_fmt("fmt_app", .Check)?
         assert check1 == 1
 
         // In-place format succeeds and rewrites the file.
-        let fmt_rc = run_fmt("fmt_app", false, false)?
+        let fmt_rc = run_fmt("fmt_app", .Write)?
         assert fmt_rc == 0
 
         let after_fmt = std.sys.Fs.read_text("fmt_app/card.btempl")?
         assert after_fmt != messy
 
         // Subsequent --check passes.
-        let check2 = run_fmt("fmt_app", true, false)?
+        let check2 = run_fmt("fmt_app", .Check)?
         assert check2 == 0
 
         // Formatting again is strictly idempotent.
-        let fmt_rc2 = run_fmt("fmt_app", false, false)?
+        let fmt_rc2 = run_fmt("fmt_app", .Write)?
         assert fmt_rc2 == 0
         let after_fmt2 = std.sys.Fs.read_text("fmt_app/card.btempl")?
         assert after_fmt2 == after_fmt
@@ -261,5 +270,44 @@ test "cli: generate_path records parse errors without crashing batch" {
         assert stats.errors == 1
         assert std.sys.Fs.exists("err_app/good_templ.blood")?
         assert !std.sys.Fs.exists("err_app/bad_templ.blood")?
+    }
+}
+
+// ============================================================================
+// 6. Watch + ReloadHub SSE notification integration
+// ============================================================================
+
+test "cli: watch_poll_once + ReloadHub emits SSE reload event on template edits" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        std.sys.Fs.make_dir_all("live_app")?
+        std.sys.write_text("live_app/page.btempl", "namespace live_app\n\ntempl Page() {\n    <p>v1</p>\n}\n")?
+
+        let hub = btempl_cli.proxy.ReloadHub.new()
+        let state = btempl_cli.generate.WatchState.new()
+        let opts = btempl_cli.generate.GenerateOptions {
+            write_source_map: false,
+        }
+
+        let poll1 = btempl_cli.generate.watch_poll_once(mut state, "live_app", opts)?
+        if poll1.generated > 0 {
+            let _ = hub.notify()
+        }
+        let seen = hub.current()
+        assert seen == 1
+        assert hub.poll_reload_event(seen) == .None
+
+        // No change -> no reload notification.
+        let poll2 = btempl_cli.generate.watch_poll_once(mut state, "live_app", opts)?
+        assert poll2.generated == 0
+        assert hub.poll_reload_event(seen) == .None
+
+        // Edit template -> watcher regenerates and notifies hub -> SSE reload event emitted.
+        std.sys.write_text("live_app/page.btempl", "namespace live_app\n\ntempl Page() {\n    <p>v2</p>\n}\n")?
+        let poll3 = btempl_cli.generate.watch_poll_once(mut state, "live_app", opts)?
+        assert poll3.generated == 1
+        if poll3.generated > 0 {
+            let _ = hub.notify()
+        }
+        assert hub.poll_reload_event(seen) == .Some((2, "event: reload\ndata: 2\n\n"))
     }
 }

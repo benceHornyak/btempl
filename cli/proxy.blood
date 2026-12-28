@@ -19,6 +19,39 @@ pub const RELOAD_ENDPOINT: str = "/_btempl/reload"
 /// Lightweight browser SSE client script injected into proxied HTML responses.
 pub const RELOAD_SCRIPT: str = "<script>(function(){function connect(){var es=new EventSource(\"/_btempl/reload\");es.addEventListener(\"reload\",function(){window.location.reload();});es.onerror=function(){es.close();setTimeout(connect,1000);};}connect();})();</script>"
 
+/// Thread-safe reload generation tracker shared between the file watcher and the SSE proxy.
+pub struct ReloadHub {
+    priv version: std.sync.Atomic<u64>,
+}
+
+/// Creates a new `ReloadHub` starting at generation `0`.
+pub fn ReloadHub.new() -> ReloadHub {
+    ReloadHub {
+        version: std.sync.Atomic.new<u64>(0u64),
+    }
+}
+
+/// Returns the current reload generation counter.
+pub fn ReloadHub.current(hub: ReloadHub) -> u64 {
+    hub.version.load(std.sync.Ordering.Acquire)
+}
+
+/// Increments the reload generation counter and returns the new generation number.
+pub fn ReloadHub.notify(hub: ReloadHub) -> u64 {
+    hub.version.fetch_add(1u64, std.sync.Ordering.AcqRel) + 1u64
+}
+
+/// Checks whether `hub` has advanced past `last_seen` and, if so, returns the new generation
+/// together with its formatted SSE `reload` event frame.
+pub fn ReloadHub.poll_reload_event(hub: ReloadHub, last_seen: u64) -> Option<(u64, str)> {
+    let cur = hub.current()
+    if cur > last_seen {
+        .Some((cur, format_sse_event("reload", "${cur}")))
+    } else {
+        .None
+    }
+}
+
 /// Returns an ASCII-lowercased copy of `s`, preserving exact byte lengths and indices.
 priv fn ascii_lower(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
@@ -413,5 +446,189 @@ pub fn serve_proxy(listen_port: u16, target: ProxyTarget, max_requests: u64) nee
         defer std.sys.Net.close_quiet(move client)
         handled += 1
         handle_client_once(client, target, handled)?
+    }
+}
+
+priv fn broadcast_sse_event(mut clients: Vec<std.os.Fd>, event_bytes: [u8]) needs { std.sys.Net } {
+    let remaining = Vec.new_linear<std.os.Fd>()
+    loop {
+        let fd_opt: Option<std.os.Fd> = try {
+            .Some(clients.pop_linear()?)
+        } catch {
+            NotFound { .. } => .None
+        }
+        let .Some(fd) = fd_opt else {
+            break
+        }
+        let sent_ok = try {
+            std.sys.Net.send(fd, event_bytes)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if sent_ok {
+            remaining.push_linear(move fd)
+        } else {
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+    loop {
+        let fd_opt: Option<std.os.Fd> = try {
+            .Some(remaining.pop_linear()?)
+        } catch {
+            NotFound { .. } => .None
+        }
+        let .Some(fd) = fd_opt else {
+            break
+        }
+        clients.push_linear(move fd)
+    }
+    Vec.drain_with(move remaining) { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn handle_client_live(
+    move client_fd: std.os.Fd,
+    target: ProxyTarget,
+    hub: ReloadHub,
+    mut sse_clients: Vec<std.os.Fd>,
+) needs { std.sys.Net } {
+    let req = std.bytes.Bytes.new()
+    let read_ok = try {
+        loop {
+            let n = std.sys.Net.recv(client_fd, mut req)?
+            if n == 0 {
+                break
+            }
+            if has_complete_http_message(req, true) {
+                break
+            }
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !read_ok || req.is_empty() {
+        std.sys.Net.close_quiet(move client_fd)
+        return
+    }
+
+    let req_opt: Option<str> = try {
+        .Some(req.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    if req_opt is .Some(req_str) {
+        let path = extract_request_path(req_str)
+        let reload_prefix = "${RELOAD_ENDPOINT}?"
+        if path == RELOAD_ENDPOINT || path.starts_with(reload_prefix) {
+            let payload = std.bytes.Bytes.new()
+            payload.push_str(format_sse_headers())
+            payload.push_str(format_sse_event("connected", "${hub.current()}"))
+            let sent_ok = try {
+                std.sys.Net.send(client_fd, payload.view_of())?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if sent_ok {
+                sse_clients.push_linear(move client_fd)
+            } else {
+                std.sys.Net.close_quiet(move client_fd)
+            }
+            return
+        }
+    }
+
+    defer std.sys.Net.close_quiet(move client_fd)
+    let resp_opt: Option<Vec<u8>> = try {
+        .Some(forward_request(target, req.view_of())?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if resp_opt is .Some(resp_bytes) {
+        let _ = try {
+            std.sys.Net.send(client_fd, resp_bytes.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+}
+
+/// Runs a non-blocking `.btempl` file watcher alongside the HTTP + SSE live-reload proxy.
+/// Polls `watch_root` every 250ms, regenerates modified templates, and bumps a `ReloadHub`
+/// generation counter while serving incoming HTTP requests (with injected reload scripts)
+/// and pushing `event: reload\ndata: <gen>\n\n` frames to all connected SSE clients.
+pub fn serve_proxy_live(
+    listen_port: u16,
+    target: ProxyTarget,
+    watch_root: str,
+    gen_opts: btempl_cli.generate.GenerateOptions,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let hub = ReloadHub.new()
+
+    let state = btempl_cli.generate.WatchState.new()
+    let initial = btempl_cli.generate.watch_poll_once(mut state, watch_root, gen_opts)?
+    if initial.generated > 0 {
+        let _ = hub.notify()
+    }
+    std.sys.Stdio.write_out("btempl watch: ${initial.generated} generated, ${initial.skipped} skipped, ${initial.errors} errors (watching ${watch_root})\n")?
+
+    let addr = std.sys.SocketAddr.localhost(listen_port)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+
+    let bound_port = std.sys.Net.local_port(listener)?
+    std.sys.Stdio.write_out("btempl proxy listening on http://127.0.0.1:${bound_port} -> http://${target.host}:${target.port}\n")?
+
+    let sse_clients = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move sse_clients) { move fd => std.sys.Net.close_quiet(move fd) }
+
+    let last_broadcast = hub.current()
+    let idle_ticks: u64 = 0
+    while true {
+        let accepted_opt: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.accept(listener)?)
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == std.sys.IoKind.WouldBlock {
+                    .None
+                } else {
+                    fail std.sys.io(kind, "accept")
+                }
+            }
+        }
+
+        let did_work = match move accepted_opt {
+            .Some(client) => {
+                handle_client_live(move client, target, hub, mut sse_clients)
+                true
+            }
+            .None => false
+        }
+
+        if idle_ticks >= 10 {
+            idle_ticks = 0
+            let poll = btempl_cli.generate.watch_poll_once(mut state, watch_root, gen_opts)?
+            if poll.generated > 0 {
+                let gen = hub.notify()
+                std.sys.Stdio.write_out("btempl watch: ${poll.generated} generated, ${poll.skipped} skipped, ${poll.errors} errors (reload #${gen})\n")?
+            } else if poll.errors > 0 {
+                std.sys.Stdio.write_out("btempl watch: ${poll.generated} generated, ${poll.skipped} skipped, ${poll.errors} errors\n")?
+            }
+        }
+
+        if hub.poll_reload_event(last_broadcast) is .Some((new_gen, event_frame)) {
+            did_work = true
+            last_broadcast = new_gen
+            let frame_bytes = std.bytes.of_str(event_frame)
+            broadcast_sse_event(mut sse_clients, frame_bytes.view_of())
+        }
+
+        if !did_work {
+            std.sys.Clock.sleep(std.time.Duration { ns: 25000000 })
+            idle_ticks += 1
+        }
     }
 }

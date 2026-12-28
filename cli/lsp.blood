@@ -228,6 +228,7 @@ pub struct OpenDoc {
 pub struct ProxySession {
     pub docs: Map<str, OpenDoc>,
     pub blood_to_btempl: Map<str, str>,
+    pub pending_hover_uris: Map<str, str>,
 }
 
 /// Outcome of synchronizing a `.btempl` document into the proxy session.
@@ -248,6 +249,7 @@ pub fn ProxySession.new() -> ProxySession {
     ProxySession {
         docs: Map.new(),
         blood_to_btempl: Map.new(),
+        pending_hover_uris: Map.new(),
     }
 }
 
@@ -914,6 +916,10 @@ pub fn ProxySession.handle_client_message(
         }
         return match s.translate_hover_request(uri, pos) {
             .Some((blood_uri, gen_pos)) => {
+                match id_raw {
+                    .Some(id) => s.pending_hover_uris.insert(id.clone(), blood_uri.clone()),
+                    .None => {},
+                }
                 [build_position_request(id_raw, method, blood_uri, gen_pos)]
             }
             .None => {
@@ -971,6 +977,246 @@ pub fn ProxySession.handle_client_message(
     [json_msg.clone()]
 }
 
+priv fn parse_lsp_range(cur: std.json.Cursor) -> Option<LspRange> {
+    try {
+        let start_cur = cur.field("start")?
+        let end_cur = cur.field("end")?
+        let start = LspPosition {
+            line: start_cur.field("line")?.as_u64()?,
+            character: start_cur.field("character")?.as_u64()?,
+        }
+        let end = LspPosition {
+            line: end_cur.field("line")?.as_u64()?,
+            character: end_cur.field("character")?.as_u64()?,
+        }
+        .Some(LspRange { start, end })
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn parse_lsp_location(cur: std.json.Cursor) -> Option<LspLocation> {
+    try {
+        let uri = cur.field("uri")?.as_str()?
+        let range_cur = cur.field("range")?
+        let .Some(range) = parse_lsp_range(range_cur) else {
+            return .None
+        }
+        .Some(LspLocation { uri, range })
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn parse_lsp_diagnostics(arr_cur: std.json.Cursor) -> Option<Vec<LspDiagnostic>> {
+    let cur = arr_cur
+    let out: Vec<LspDiagnostic> = []
+    while true {
+        let elem_opt = cur.next_elem() catch {
+            std.json.Bad { .. } => return .None
+        }
+        let .Some(elem) = elem_opt else {
+            break
+        }
+        let range_cur = elem.field("range") catch {
+            std.json.Bad { .. } => return .None
+        }
+        let .Some(range) = parse_lsp_range(range_cur) else {
+            return .None
+        }
+        let severity = elem.u64_or("severity", 1) catch {
+            std.json.Bad { .. } => return .None
+        }
+        let source = elem.str_or("source", "blood") catch {
+            std.json.Bad { .. } => return .None
+        }
+        let message = elem.str_or("message", "") catch {
+            std.json.Bad { .. } => return .None
+        }
+        out.push(LspDiagnostic {
+            range,
+            severity,
+            source,
+            message,
+        })
+    }
+    .Some(out)
+}
+
+priv fn build_hover_raw_response(id_raw: str, contents_raw: str, range: Option<LspRange>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    let _ = try { w.field_raw("id", id_raw)? } catch { std.json.Bad { .. } => w.field_null("id") }
+    w.key("result")
+    w.begin_object()
+    let _ = try { w.field_raw("contents", contents_raw)? } catch { std.json.Bad { .. } => w.field_str("contents", "") }
+    match range {
+        .Some(r) => w.field("range", r),
+        .None => {},
+    }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+/// Processes a single JSON-RPC 2.0 message coming from `blood lsp` and translates
+/// generated `*_templ.blood` URIs and ranges back to `.btempl` coordinates:
+/// - `textDocument/publishDiagnostics` for generated template URIs
+/// - `textDocument/definition` responses (single `Location` or `Location[]`)
+/// - `textDocument/hover` responses carrying a `range`
+/// Any other message (non-template `.blood` URIs, `initialize` result, etc.) is
+/// returned unchanged.
+pub fn ProxySession.handle_server_message(
+    s: ProxySession,
+    json_msg: str,
+) -> str {
+    let root = std.json.Cursor.new(json_msg)
+    let method_opt = root.opt_str("method") catch {
+        std.json.Bad { .. } => .None
+    }
+
+    if method_opt is .Some(method) {
+        if method == "textDocument/publishDiagnostics" {
+            let parsed: Option<(str, Vec<LspDiagnostic>)> = try {
+                let params = root.field("params")?
+                let uri = params.field("uri")?.as_str()?
+                if !is_generated_blood_uri(uri) && !s.blood_to_btempl.contains(uri) {
+                    return json_msg.clone()
+                }
+                let diags_cur = params.field("diagnostics")?
+                let .Some(diags) = parse_lsp_diagnostics(diags_cur) else {
+                    return json_msg.clone()
+                }
+                .Some((uri, diags))
+            } catch {
+                std.json.Bad { .. } => .None
+            }
+            let .Some((blood_uri, diags)) = parsed else {
+                return json_msg.clone()
+            }
+            let (btempl_uri, mapped_diags) = s.translate_diagnostics(blood_uri, diags)
+            return build_publish_diagnostics(btempl_uri, mapped_diags)
+        }
+        return json_msg.clone()
+    }
+
+    // Response message: inspect `id` and `result`.
+    let .Some(id_raw) = raw_id_from_cursor(root) else {
+        return json_msg.clone()
+    }
+    let result_opt = root.opt_field("result") catch {
+        std.json.Bad { .. } => .None
+    }
+    let .Some(result_cur) = result_opt else {
+        return json_msg.clone()
+    }
+    let kind = result_cur.kind() catch {
+        std.json.Bad { .. } => return json_msg.clone()
+    }
+
+    if kind == .Array {
+        let arr_cur = result_cur
+        let locs: Vec<LspLocation> = []
+        let has_generated = false
+        while true {
+            let elem_opt = arr_cur.next_elem() catch {
+                std.json.Bad { .. } => return json_msg.clone()
+            }
+            let .Some(elem) = elem_opt else {
+                break
+            }
+            let .Some(loc) = parse_lsp_location(elem) else {
+                return json_msg.clone()
+            }
+            if is_generated_blood_uri(loc.uri) || s.blood_to_btempl.contains(loc.uri) {
+                has_generated = true
+            }
+            locs.push(loc)
+        }
+        if has_generated {
+            let translated = s.translate_definition_response(locs)
+            return build_json_response(id_raw, translated)
+        }
+        return json_msg.clone()
+    }
+
+    if kind == .Object {
+        // 1) Single Location definition response (`uri` + `range`).
+        if parse_lsp_location(result_cur) is .Some(loc) {
+            if is_generated_blood_uri(loc.uri) || s.blood_to_btempl.contains(loc.uri) {
+                let translated = s.translate_definition_response([loc])
+                if !translated.is_empty() {
+                    return build_json_response(id_raw, translated[0])
+                }
+            }
+            return json_msg.clone()
+        }
+
+        // 2) Hover response (`contents` + `range`).
+        let contents_opt = result_cur.opt_field("contents") catch {
+            std.json.Bad { .. } => .None
+        }
+        let range_opt = result_cur.opt_field("range") catch {
+            std.json.Bad { .. } => .None
+        }
+        if contents_opt is .Some(contents_cur) && range_opt is .Some(range_cur) {
+            if parse_lsp_range(range_cur) is .Some(r) {
+                let target_blood_uri: Option<str> = match s.pending_hover_uris.lookup(id_raw) {
+                    .Some(u) => .Some(u),
+                    .None => {
+                        let keys = s.blood_to_btempl.keys_view()
+                        let found: Option<str> = .None
+                        for i in 0..keys.len {
+                            let cand = keys[i]
+                            if s.translate_range_to_btempl(cand, r).is_some() {
+                                found = .Some(cand.clone())
+                                break
+                            }
+                        }
+                        found
+                    }
+                }
+                if target_blood_uri is .Some(blood_uri) {
+                    let contents_kind = contents_cur.kind() catch {
+                        std.json.Bad { .. } => .Null
+                    }
+                    if contents_kind == .Str {
+                        let text = contents_cur.as_str() catch {
+                            std.json.Bad { .. } => return json_msg.clone()
+                        }
+                        let mapped = s.translate_hover_response(
+                            blood_uri,
+                            LspHover {
+                                contents: text,
+                                range: .Some(r),
+                            },
+                        )
+                        return build_json_response(id_raw, mapped)
+                    } else {
+                        let raw_bytes = contents_cur.raw() catch {
+                            std.json.Bad { .. } => return json_msg.clone()
+                        }
+                        let contents_raw = std.text.from_utf8_slice(raw_bytes) catch {
+                            std.Malformed { .. } => return json_msg.clone()
+                        }
+                        let mapped = s.translate_hover_response(
+                            blood_uri,
+                            LspHover {
+                                contents: "",
+                                range: .Some(r),
+                            },
+                        )
+                        return build_hover_raw_response(id_raw, contents_raw, mapped.range)
+                    }
+                }
+            }
+        }
+    }
+
+    json_msg.clone()
+}
+
 priv fn is_exit_message(json_msg: str) -> bool {
     let root = std.json.Cursor.new(json_msg)
     let method_opt = root.opt_str("method") catch {
@@ -980,6 +1226,21 @@ priv fn is_exit_message(json_msg: str) -> bool {
         .Some(m) => m == "exit",
         .None => false,
     }
+}
+
+priv fn is_client_bound_message(json_msg: str) -> bool {
+    let root = std.json.Cursor.new(json_msg)
+    let method_opt = root.opt_str("method") catch {
+        std.json.Bad { .. } => .None
+    }
+    match method_opt {
+        .Some(m) => m == "textDocument/publishDiagnostics",
+        .None => true,
+    }
+}
+
+priv fn has_json_id(json_msg: str) -> bool {
+    raw_id_from_cursor(std.json.Cursor.new(json_msg)).is_some()
 }
 
 priv fn drop_prefix(mut buf: std.bytes.Bytes, count: u64) {
@@ -995,10 +1256,54 @@ priv fn drop_prefix(mut buf: std.bytes.Bytes, count: u64) {
     buf = remaining
 }
 
-/// Runs the JSON-RPC 2.0 Content-Length framed LSP proxy loop over `std.sys.Stdio`
-/// until EOF or an `exit` notification.
-pub fn run_stdio(blood_cmd: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let _ = blood_cmd
+priv fn flush_server_frames(
+    s: ProxySession,
+    mut server_buf: std.bytes.Bytes,
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    while true {
+        let decoded = decode_frame(server_buf.view_of())
+        let .Some(frame) = decoded else {
+            break
+        }
+        drop_prefix(mut server_buf, frame.next_offset)
+        let translated = s.handle_server_message(frame.body)
+        std.sys.Stdio.write_out(encode_frame(translated))?
+    }
+}
+
+priv fn drain_child_stdout(
+    s: ProxySession,
+    mut child: std.sys.IoChild,
+    mut server_buf: std.bytes.Bytes,
+    initial_wait_ns: u64,
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let wait_ns = initial_wait_ns
+    while true {
+        let n_opt: Option<u64> = try {
+            .Some(child.read_stdout_within(mut server_buf, wait_ns)?)
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .TimedOut {
+                    .None
+                } else {
+                    fail std.sys.IoError { kind, path }
+                }
+            }
+        }
+        let .Some(n) = n_opt else {
+            break
+        }
+        if n == 0 {
+            break
+        }
+        flush_server_frames(s, mut server_buf)?
+        wait_ns = 0
+    }
+}
+
+/// Runs the in-process JSON-RPC 2.0 Content-Length framed LSP loop over `std.sys.Stdio`
+/// without spawning an external `blood lsp` backend (useful for deterministic capture tests).
+pub fn run_stdio_local() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let session = ProxySession.new()
     let buf = std.bytes.Bytes.new()
 
@@ -1021,10 +1326,105 @@ pub fn run_stdio(blood_cmd: str) -> u8 needs { std.sys.Stdio } fails { std.sys.I
 
             let responses = session.handle_client_message(frame.body)
             for i in 0..responses.len() {
-                std.sys.Stdio.write_out(encode_frame(responses[i]))?
+                let out_msg = session.handle_server_message(responses[i])
+                std.sys.Stdio.write_out(encode_frame(out_msg))?
             }
         }
     }
 
     0
+}
+
+/// Runs the JSON-RPC 2.0 Content-Length framed LSP proxy loop over `std.sys.Stdio`
+/// until EOF or an `exit` notification.
+pub fn run_stdio(blood_cmd: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let _ = blood_cmd
+    run_stdio_local()?
+}
+
+/// Runs the full bidirectional LSP proxy over `std.sys.Stdio` backed by a live
+/// `<blood_cmd> lsp` child process spawned via `std.sys.spawn_io`.
+/// Falls back to `run_stdio_local()` when `blood_cmd` is `""` or `"none"`.
+pub fn run_stdio_with_backend(blood_cmd: str) -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    if blood_cmd.is_empty() || blood_cmd == "none" {
+        return run_stdio_local()?
+    }
+
+    let cmd = std.sys.command(blood_cmd)
+    std.sys.arg(mut cmd, "lsp")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+
+    let session = ProxySession.new()
+    let client_buf = std.bytes.Bytes.new()
+    let server_buf = std.bytes.Bytes.new()
+
+    let loop_res: Result<u8, std.sys.IoError> = try {
+        let exited = false
+        while !exited {
+            let n = std.sys.Stdio.read_in(mut client_buf)?
+            if n == 0 {
+                break
+            }
+
+            while true {
+                let decoded = decode_frame(client_buf.view_of())
+                let .Some(frame) = decoded else {
+                    break
+                }
+                drop_prefix(mut client_buf, frame.next_offset)
+
+                if is_exit_message(frame.body) {
+                    let _forwarded: bool = try {
+                        child.write_all(encode_frame(frame.body))?
+                        true
+                    } catch {
+                        std.sys.IoError { .. } => false
+                    }
+                    exited = true
+                    break
+                }
+
+                let out_msgs = session.handle_client_message(frame.body)
+                for i in 0..out_msgs.len() {
+                    let msg = out_msgs[i]
+                    if is_client_bound_message(msg) {
+                        let translated = session.handle_server_message(msg)
+                        std.sys.Stdio.write_out(encode_frame(translated))?
+                    } else {
+                        child.write_all(encode_frame(msg))?
+                        let wait_ns: u64 = if has_json_id(msg) { 50_000_000 } else { 5_000_000 }
+                        drain_child_stdout(session, mut child, mut server_buf, wait_ns)?
+                    }
+                }
+            }
+        }
+
+        child.close_stdin()
+        while true {
+            let n = child.read_stdout_some(mut server_buf)?
+            if n == 0 {
+                break
+            }
+            flush_server_frames(session, mut server_buf)?
+        }
+
+        .Ok(0)
+    } catch {
+        err => .Err(err)
+    }
+
+    match loop_res {
+        .Ok(rc) => {
+            let _ = try {
+                std.sys.IoChild.close_exit(move child)?
+            } catch {
+                std.sys.IoError { .. } => std.sys.Exit.Unknown
+            }
+            rc
+        }
+        .Err(err) => {
+            std.sys.IoChild.abort(move child)
+            fail err
+        }
+    }
 }
