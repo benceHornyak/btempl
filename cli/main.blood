@@ -1,11 +1,29 @@
 namespace btempl_cli
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    try {
-        std.sys.Stdio.write_out("btempl ${btempl.VERSION}\n")?
-        0
-    } catch {
-        std.sys.IoError { .. } => 1
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let cmd_opt: Option<btempl_cli.cli.Command> = try {
+            .Some(btempl_cli.cli.parse_args(args)?)
+        } catch {
+            btempl_cli.cli.CliError { message } => {
+                std.sys.Stdio.eprintln("btempl: ${message}")
+                .None
+            }
+        }
+        match cmd_opt {
+            .Some(cmd) => {
+                try {
+                    btempl_cli.cli.run_command(cmd)?
+                } catch {
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("btempl: I/O error")
+                        1
+                    }
+                }
+            }
+            .None => 1
+        }
     }
 }
 

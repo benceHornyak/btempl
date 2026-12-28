@@ -1,0 +1,159 @@
+namespace btempl_cli.proxy
+
+test "parse_proxy_url valid URLs with scheme, host, IP, and default port" {
+    let t1 = parse_proxy_url("http://localhost:8080") catch {
+        ProxyError { .. } => {
+            assert false
+            ProxyTarget { host: "", port: 0 }
+        }
+    }
+    assert t1 == ProxyTarget { host: "localhost", port: 8080 }
+
+    let t2 = parse_proxy_url("http://127.0.0.1:3000") catch {
+        ProxyError { .. } => {
+            assert false
+            ProxyTarget { host: "", port: 0 }
+        }
+    }
+    assert t2 == ProxyTarget { host: "127.0.0.1", port: 3000 }
+
+    let t3 = parse_proxy_url("localhost:8080") catch {
+        ProxyError { .. } => {
+            assert false
+            ProxyTarget { host: "", port: 0 }
+        }
+    }
+    assert t3 == ProxyTarget { host: "localhost", port: 8080 }
+
+    let t4 = parse_proxy_url("127.0.0.1:8080") catch {
+        ProxyError { .. } => {
+            assert false
+            ProxyTarget { host: "", port: 0 }
+        }
+    }
+    assert t4 == ProxyTarget { host: "127.0.0.1", port: 8080 }
+
+    let t5 = parse_proxy_url("http://localhost") catch {
+        ProxyError { .. } => {
+            assert false
+            ProxyTarget { host: "", port: 0 }
+        }
+    }
+    assert t5 == ProxyTarget { host: "localhost", port: 80 }
+
+    let t6 = parse_proxy_url("127.0.0.1") catch {
+        ProxyError { .. } => {
+            assert false
+            ProxyTarget { host: "", port: 0 }
+        }
+    }
+    assert t6 == ProxyTarget { host: "127.0.0.1", port: 80 }
+
+    let t7 = parse_proxy_url("HTTP://localhost:9000/app") catch {
+        ProxyError { .. } => {
+            assert false
+            ProxyTarget { host: "", port: 0 }
+        }
+    }
+    assert t7 == ProxyTarget { host: "localhost", port: 9000 }
+}
+
+test "parse_proxy_url rejects empty, invalid scheme, and invalid port" {
+    let bad_urls: Vec<str> = [
+        "",
+        "   ",
+        "https://localhost:8080",
+        "ftp://127.0.0.1:21",
+        "http://",
+        "http://:8080",
+        "localhost:",
+        "localhost:0",
+        "localhost:70000",
+        "localhost:abc",
+    ]
+
+    for url in bad_urls {
+        let failed = false
+        let _ = parse_proxy_url(url) catch {
+            ProxyError { .. } => {
+                failed = true
+                ProxyTarget { host: "", port: 0 }
+            }
+        }
+        assert failed
+    }
+}
+
+test "inject_reload_script before </body>, uppercase </BODY>, and without </body>" {
+    let html1 = "<html><body><h1>Hi</h1></body></html>"
+    let out1 = inject_reload_script(html1)
+    assert out1 == "<html><body><h1>Hi</h1>${RELOAD_SCRIPT}</body></html>"
+
+    let html2 = "<HTML><BODY><p>Hello</p></BODY></HTML>"
+    let out2 = inject_reload_script(html2)
+    assert out2 == "<HTML><BODY><p>Hello</p>${RELOAD_SCRIPT}</BODY></HTML>"
+
+    // Multiple </body> occurrences -> injects before the last one
+    let html3 = "<body><div></body></div></body>"
+    let out3 = inject_reload_script(html3)
+    assert out3 == "<body><div></body></div>${RELOAD_SCRIPT}</body>"
+
+    // No </body> tag -> appends to the end
+    let html4 = "<h1>Fragment</h1>"
+    let out4 = inject_reload_script(html4)
+    assert out4 == "<h1>Fragment</h1>${RELOAD_SCRIPT}"
+}
+
+test "rewrite_http_response injects script and updates Content-Length for HTML" {
+    let body = "<html><body><h1>Hello</h1></body></html>"
+    let raw = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\n\r\n${body}"
+    let rewritten = rewrite_http_response(raw)
+
+    let expected_body = "<html><body><h1>Hello</h1>${RELOAD_SCRIPT}</body></html>"
+    let expected = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${expected_body.len()}\r\n\r\n${expected_body}"
+    assert rewritten == expected
+}
+
+test "rewrite_http_response adds Content-Length when missing on HTML" {
+    let body = "<html><body>Hi</body></html>"
+    let raw = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n${body}"
+    let rewritten = rewrite_http_response(raw)
+
+    let expected_body = "<html><body>Hi${RELOAD_SCRIPT}</body></html>"
+    let expected = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${expected_body.len()}\r\n\r\n${expected_body}"
+    assert rewritten == expected
+}
+
+test "rewrite_http_response leaves JSON and plain text untouched" {
+    let json_raw = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"ok\": true}\n"
+    assert rewrite_http_response(json_raw) == json_raw
+
+    let text_raw = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello"
+    assert rewrite_http_response(text_raw) == text_raw
+}
+
+test "format_sse_headers and format_sse_event" {
+    let hdrs = format_sse_headers()
+    assert hdrs == "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+
+    let ev1 = format_sse_event("reload", "42")
+    assert ev1 == "event: reload\ndata: 42\n\n"
+
+    let ev2 = format_sse_event("connected", "1")
+    assert ev2 == "event: connected\ndata: 1\n\n"
+}
+
+test "extract_request_path parses HTTP request lines" {
+    assert extract_request_path("GET /foo HTTP/1.1\r\nHost: localhost\r\n\r\n") == "/foo"
+    assert extract_request_path("GET /_btempl/reload HTTP/1.1\r\nAccept: text/event-stream\r\n\r\n") == "/_btempl/reload"
+    assert extract_request_path("POST /api/items?page=2 HTTP/1.1\r\n\r\n") == "/api/items?page=2"
+    assert extract_request_path("") == ""
+}
+
+test "is_html_content_type matches text/html case-insensitively" {
+    assert is_html_content_type("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8")
+    assert is_html_content_type("HTTP/1.1 200 OK\r\ncontent-type: TEXT/HTML")
+    assert !is_html_content_type("HTTP/1.1 200 OK\r\nContent-Type: application/json")
+    assert !is_html_content_type("HTTP/1.1 200 OK\r\nContent-Type: text/plain")
+    assert !is_html_content_type("HTTP/1.1 200 OK\r\nX-Custom: text/html")
+}

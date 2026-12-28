@@ -1,0 +1,205 @@
+namespace btempl_cli.fmt
+
+priv fn assert_idempotent(path: str, messy: str, expected: str) fails { btempl_cli.parser.ParseError } {
+    let pass1 = format_source(path, messy)?
+    assert pass1 == expected
+    let pass2 = format_source(path, pass1)?
+    assert pass2 == pass1
+}
+
+// ============================================================================
+// 1. Top-level Blood passthrough, trailing spaces, blank-line collapsing,
+//    and templ signature with pub / modes / needs / fails
+// ============================================================================
+
+test "fmt: top-level blood and templ signature normalization" {
+    let messy = "  \n\nnamespace demo.views   \n\n\n\npub fn helper(x: str) -> str {   \n    x\n}\n\n\n\npub   templ   Page(  title: str ,  mut items: Vec<str> , move tag: str )   fails { AppError, std.sys.IoError }  needs { web.Csrf , std.sys.Clock }  {\n<!doctype html>\n<!--   page header   -->\n<h1   class=\"title\"  >{title}</h1>\n}\n"
+
+    let expected = "namespace demo.views\n"
+        .concat("\n")
+        .concat("pub fn helper(x: str) -> str {\n")
+        .concat("    x\n")
+        .concat("}\n")
+        .concat("\n")
+        .concat("pub templ Page(title: str, mut items: Vec<str>, move tag: str) needs { web.Csrf, std.sys.Clock } fails { AppError, std.sys.IoError } {\n")
+        .concat("    <!DOCTYPE html>\n")
+        .concat("    <!-- page header -->\n")
+        .concat("    <h1 class=\"title\">{ title }</h1>\n")
+        .concat("}\n")
+
+    assert_idempotent("views/page.btempl", messy, expected)?
+}
+
+// ============================================================================
+// 2. Inline vs block elements, void tags, and self-closing non-void tags
+// ============================================================================
+
+test "fmt: inline vs block elements, void tags, and self-closing elements" {
+    let messy = "templ Layout(title: str) {\n<html><head><meta   charset=\"utf-8\"   /><link rel=\"stylesheet\" href=\"/app.css\"/></head><body><p>Hello</p><div class=\"empty\"></div><svg   class=\"icon\"  /><p class=\"very-long-paragraph-class-name-that-exceeds-sixty-chars\">Hello world</p></body></html>\n}\n"
+
+    let expected = "templ Layout(title: str) {\n"
+        .concat("    <html>\n")
+        .concat("        <head>\n")
+        .concat("            <meta charset=\"utf-8\">\n")
+        .concat("            <link rel=\"stylesheet\" href=\"/app.css\">\n")
+        .concat("        </head>\n")
+        .concat("        <body>\n")
+        .concat("            <p>Hello</p>\n")
+        .concat("            <div class=\"empty\"></div>\n")
+        .concat("            <svg class=\"icon\" />\n")
+        .concat("            <p class=\"very-long-paragraph-class-name-that-exceeds-sixty-chars\">\n")
+        .concat("                Hello world\n")
+        .concat("            </p>\n")
+        .concat("        </body>\n")
+        .concat("    </html>\n")
+        .concat("}\n")
+
+    assert_idempotent("views/layout.btempl", messy, expected)?
+}
+
+// ============================================================================
+// 3. All 6 attribute kinds
+// ============================================================================
+
+test "fmt: all 6 attribute kinds" {
+    let messy = "templ Form(url: str, cls: str, locked: bool, extra: btempl.Attrs) {\n<button   type=\"submit\"   data-url={url}   class=\"btn {cls} primary\"   autofocus   disabled?={locked}   {extra...}  >Save</button>\n}\n"
+
+    let expected = "templ Form(url: str, cls: str, locked: bool, extra: btempl.Attrs) {\n"
+        .concat("    <button type=\"submit\" data-url={ url } class=\"btn { cls } primary\" autofocus disabled?={ locked } { extra... }>\n")
+        .concat("        Save\n")
+        .concat("    </button>\n")
+        .concat("}\n")
+
+    assert_idempotent("views/form.btempl", messy, expected)?
+}
+
+// ============================================================================
+// 4. Raw text elements (<script> and <style>) single-line and multi-line
+// ============================================================================
+
+test "fmt: raw script and style elements preserve JS and CSS cleanly" {
+    let messy = "templ Assets() {\n<script>const x = { a: 1 };</script>\n<style>\n      .card {\n          color: red;\n      }\n\n      .card:hover {\n          color: blue;\n      }\n   </style>\n<script type=\"module\">\n  function init() {\n    console.log(\"ready\");\n  }\n</script>\n<style></style>\n}\n"
+
+    let expected = "templ Assets() {\n"
+        .concat("    <script>const x = { a: 1 };</script>\n")
+        .concat("    <style>\n")
+        .concat("        .card {\n")
+        .concat("            color: red;\n")
+        .concat("        }\n")
+        .concat("\n")
+        .concat("        .card:hover {\n")
+        .concat("            color: blue;\n")
+        .concat("        }\n")
+        .concat("    </style>\n")
+        .concat("    <script type=\"module\">\n")
+        .concat("        function init() {\n")
+        .concat("          console.log(\"ready\");\n")
+        .concat("        }\n")
+        .concat("    </script>\n")
+        .concat("    <style></style>\n")
+        .concat("}\n")
+
+    assert_idempotent("views/assets.btempl", messy, expected)?
+}
+
+// ============================================================================
+// 5. Directives: @raw, @Component with and without block, { children... }
+// ============================================================================
+
+test "fmt: raw, component calls with and without blocks, and children slot" {
+    let messy = "templ Shell(title: str, snippet: str) {\n<main>@Header( title )\n@ui.Card( title ) {\n@raw( snippet )\n{children...}\n}\n</main>\n}\n"
+
+    let expected = "templ Shell(title: str, snippet: str) {\n"
+        .concat("    <main>\n")
+        .concat("        @Header(title)\n")
+        .concat("        @ui.Card(title) {\n")
+        .concat("            @raw(snippet)\n")
+        .concat("            { children... }\n")
+        .concat("        }\n")
+        .concat("    </main>\n")
+        .concat("}\n")
+
+    assert_idempotent("views/shell.btempl", messy, expected)?
+}
+
+// ============================================================================
+// 6. Interleaved Blood control flow: let, if / else if / else, for, match
+// ============================================================================
+
+test "fmt: interleaved let, if/else if/else, for, and match" {
+    let messy = "templ Dashboard(user: User, items: Vec<str>, role: Role) {\nlet label = \"ok\";\nif user.is_admin {\n<p>Admin</p>\n} else if user.is_mod {\n<p>Moderator</p>\n} else {\n<p>Guest</p>\n}\n<ul>\nfor item in items {\n<li>{item}</li>\n}\n</ul>\nmatch role {\n.Admin => <b>All</b>,\n.Member => {\n<span>Limited</span>\n}\n}\n}\n"
+
+    let expected = "templ Dashboard(user: User, items: Vec<str>, role: Role) {\n"
+        .concat("    let label = \"ok\"\n")
+        .concat("    if user.is_admin {\n")
+        .concat("        <p>Admin</p>\n")
+        .concat("    } else if user.is_mod {\n")
+        .concat("        <p>Moderator</p>\n")
+        .concat("    } else {\n")
+        .concat("        <p>Guest</p>\n")
+        .concat("    }\n")
+        .concat("    <ul>\n")
+        .concat("        for item in items {\n")
+        .concat("            <li>{ item }</li>\n")
+        .concat("        }\n")
+        .concat("    </ul>\n")
+        .concat("    match role {\n")
+        .concat("        .Admin => {\n")
+        .concat("            <b>All</b>\n")
+        .concat("        }\n")
+        .concat("        .Member => {\n")
+        .concat("            <span>Limited</span>\n")
+        .concat("        }\n")
+        .concat("    }\n")
+        .concat("}\n")
+
+    assert_idempotent("views/dashboard.btempl", messy, expected)?
+}
+
+// ============================================================================
+// 7. Multiple templates, empty template, multi-line comment, and empty file
+// ============================================================================
+
+test "fmt: multiple templates, empty template, multiline comment, and empty file" {
+    let messy = "templ First() {\n<!--\n  line one\n    line two\n-->\n<p>One</p>\n}\ntempl Empty() {\n}\n"
+
+    let expected = "templ First() {\n"
+        .concat("    <!--\n")
+        .concat("        line one\n")
+        .concat("          line two\n")
+        .concat("    -->\n")
+        .concat("    <p>One</p>\n")
+        .concat("}\n")
+        .concat("\n")
+        .concat("templ Empty() {\n")
+        .concat("}\n")
+
+    assert_idempotent("views/multi.btempl", messy, expected)?
+    assert_idempotent("views/empty.btempl", "   \n\n  ", "")?
+}
+
+// ============================================================================
+// 8. Parse error propagation on malformed input
+// ============================================================================
+
+test "fmt: propagates ParseError on malformed input" {
+    let saw_mismatch = try {
+        format_source("bad.btempl", "templ Broken() { <div></span> }")?
+        false
+    } catch {
+        btempl_cli.parser.ParseError { path, message, .. } => {
+            path == "bad.btempl" && message.contains("mismatched closing tag")
+        }
+    }
+    assert saw_mismatch
+
+    let saw_unclosed = try {
+        format_source("unclosed.btempl", "templ Unclosed() { <section><p>hi }")?
+        false
+    } catch {
+        btempl_cli.parser.ParseError { path, message, .. } => {
+            path == "unclosed.btempl" && message.contains("unclosed element")
+        }
+    }
+    assert saw_unclosed
+}

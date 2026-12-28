@@ -1,0 +1,593 @@
+/// Idempotent mixed HTML + Blood formatter for `.btempl` template files.
+namespace btempl_cli.fmt
+
+/// Formats a parsed `btempl_cli.ast.File` into canonical, strictly idempotent `.btempl` source.
+pub fn format_file(file: btempl_cli.ast.File) -> str {
+    let out = std.bytes.Bytes.new()
+    let emitted: u64 = 0
+
+    for i in 0..file.items.len() {
+        match file.items[i] {
+            .Blood { code, .. } => {
+                let formatted = format_blood_block(code)
+                if !formatted.is_empty() {
+                    if emitted > 0 {
+                        out.push_byte('\n')
+                    }
+                    out.push_str(formatted)
+                    out.push_byte('\n')
+                    emitted += 1
+                }
+            }
+            .Templ { decl } => {
+                if emitted > 0 {
+                    out.push_byte('\n')
+                }
+                format_templ_decl(mut out, decl)
+                emitted += 1
+            }
+        }
+    }
+
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+/// Parses and formats `.btempl` source code, propagating any `ParseError`.
+pub fn format_source(path: str, src: str) -> str fails { btempl_cli.parser.ParseError } {
+    let file = btempl_cli.parser.parse(path, src)?
+    format_file(file)
+}
+
+priv fn format_blood_block(code: str) -> str {
+    let raw_lines = code.split("\n")
+    let trimmed: Vec<str> = []
+    for i in 0..raw_lines.len() {
+        trimmed.push(trim_trailing_ws(raw_lines[i]))
+    }
+
+    let start: u64 = 0
+    while start < trimmed.len() && trimmed[start].is_empty() {
+        start += 1
+    }
+    let end = trimmed.len()
+    while end > start && trimmed[end - 1].is_empty() {
+        end -= 1
+    }
+    if start >= end {
+        return ""
+    }
+
+    let out = std.bytes.Bytes.new()
+    let blank_run: u64 = 0
+    let first = true
+    for i in start..end {
+        let line = trimmed[i]
+        if line.is_empty() {
+            blank_run += 1
+            if blank_run <= 1 {
+                if !first {
+                    out.push_byte('\n')
+                }
+                first = false
+            }
+        } else {
+            blank_run = 0
+            if !first {
+                out.push_byte('\n')
+            }
+            out.push_str(line)
+            first = false
+        }
+    }
+
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn format_templ_decl(mut out: std.bytes.Bytes, decl: btempl_cli.ast.TemplDecl) {
+    if decl.is_pub {
+        out.push_str("pub ")
+    }
+    out.push_str("templ ")
+    out.push_str(decl.name)
+    out.push_byte('(')
+    for i in 0..decl.params.len() {
+        if i > 0 {
+            out.push_str(", ")
+        }
+        let p = decl.params[i]
+        if !p.mode.is_empty() {
+            out.push_str(p.mode)
+            out.push_byte(' ')
+        }
+        out.push_str(p.name)
+        out.push_str(": ")
+        out.push_str(p.ty)
+    }
+    out.push_byte(')')
+
+    if !decl.needs_clauses.is_empty() {
+        out.push_str(" needs { ")
+        for i in 0..decl.needs_clauses.len() {
+            if i > 0 {
+                out.push_str(", ")
+            }
+            out.push_str(decl.needs_clauses[i])
+        }
+        out.push_str(" }")
+    }
+
+    if !decl.fails_clauses.is_empty() {
+        out.push_str(" fails { ")
+        for i in 0..decl.fails_clauses.len() {
+            if i > 0 {
+                out.push_str(", ")
+            }
+            out.push_str(decl.fails_clauses[i])
+        }
+        out.push_str(" }")
+    }
+
+    out.push_str(" {\n")
+    format_body(mut out, decl.body, 1)
+    out.push_str("}\n")
+}
+
+priv fn format_body(mut out: std.bytes.Bytes, nodes: Vec<btempl_cli.ast.BodyNode>, indent: u64) {
+    for i in 0..nodes.len() {
+        if is_ws_only_text(nodes[i]) {
+            continue
+        }
+        format_node(mut out, nodes[i], indent)
+    }
+}
+
+priv fn format_node(mut out: std.bytes.Bytes, node: btempl_cli.ast.BodyNode, indent: u64) {
+    match node {
+        .Doctype { value, .. } => {
+            push_indent(mut out, indent)
+            let trimmed = value.trim()
+            if btempl_cli.ast.ascii_lower(trimmed) == "<!doctype html>" {
+                out.push_str("<!DOCTYPE html>")
+            } else {
+                out.push_str(trimmed)
+            }
+            out.push_byte('\n')
+        }
+        .Comment { text, .. } => {
+            format_comment(mut out, text, indent)
+        }
+        .Text { value, .. } => {
+            format_text_block(mut out, value, indent)
+        }
+        .Expr { code, .. } => {
+            push_indent(mut out, indent)
+            out.push_str("{ ")
+            out.push_str(code.trim())
+            out.push_str(" }\n")
+        }
+        .RawExpr { code, .. } => {
+            push_indent(mut out, indent)
+            out.push_str("@raw(")
+            out.push_str(code.trim())
+            out.push_str(")\n")
+        }
+        .ChildrenSlot { .. } => {
+            push_indent(mut out, indent)
+            out.push_str("{ children... }\n")
+        }
+        .ComponentCall { name, args, children, has_block, .. } => {
+            push_indent(mut out, indent)
+            out.push_byte('@')
+            out.push_str(name)
+            out.push_byte('(')
+            out.push_str(args.trim())
+            out.push_byte(')')
+            if has_block {
+                out.push_str(" {\n")
+                format_body(mut out, children, indent + 1)
+                push_indent(mut out, indent)
+                out.push_str("}\n")
+            } else {
+                out.push_byte('\n')
+            }
+        }
+        .Element { tag, attrs, children, self_closing, is_void, .. } => {
+            format_element(mut out, tag, attrs, children, self_closing, is_void, indent)
+        }
+        .IfStmt { cond, then_body, else_ifs, else_body, has_else, .. } => {
+            push_indent(mut out, indent)
+            out.push_str("if ")
+            out.push_str(cond.trim())
+            out.push_str(" {\n")
+            format_body(mut out, then_body, indent + 1)
+            for i in 0..else_ifs.len() {
+                let ei = else_ifs[i]
+                push_indent(mut out, indent)
+                out.push_str("} else if ")
+                out.push_str(ei.cond.trim())
+                out.push_str(" {\n")
+                format_body(mut out, ei.body, indent + 1)
+            }
+            if has_else {
+                push_indent(mut out, indent)
+                out.push_str("} else {\n")
+                format_body(mut out, else_body, indent + 1)
+            }
+            push_indent(mut out, indent)
+            out.push_str("}\n")
+        }
+        .ForStmt { binding, iter_expr, body, .. } => {
+            push_indent(mut out, indent)
+            out.push_str("for ")
+            out.push_str(binding.trim())
+            out.push_str(" in ")
+            out.push_str(iter_expr.trim())
+            out.push_str(" {\n")
+            format_body(mut out, body, indent + 1)
+            push_indent(mut out, indent)
+            out.push_str("}\n")
+        }
+        .MatchStmt { expr, arms, .. } => {
+            push_indent(mut out, indent)
+            out.push_str("match ")
+            out.push_str(expr.trim())
+            out.push_str(" {\n")
+            for i in 0..arms.len() {
+                let arm = arms[i]
+                push_indent(mut out, indent + 1)
+                out.push_str(arm.pattern.trim())
+                out.push_str(" => {\n")
+                format_body(mut out, arm.body, indent + 2)
+                push_indent(mut out, indent + 1)
+                out.push_str("}\n")
+            }
+            push_indent(mut out, indent)
+            out.push_str("}\n")
+        }
+        .LetStmt { code, .. } => {
+            push_indent(mut out, indent)
+            out.push_str(code.trim())
+            out.push_byte('\n')
+        }
+    }
+}
+
+priv fn format_comment(mut out: std.bytes.Bytes, text: str, indent: u64) {
+    if !text.contains("\n") {
+        let trimmed = text.trim()
+        push_indent(mut out, indent)
+        if trimmed.is_empty() {
+            out.push_str("<!-- -->\n")
+        } else {
+            out.push_str("<!-- ")
+            out.push_str(trimmed)
+            out.push_str(" -->\n")
+        }
+        return
+    }
+
+    let lines = normalize_raw_lines(text)
+    if lines.is_empty() {
+        push_indent(mut out, indent)
+        out.push_str("<!-- -->\n")
+        return
+    }
+
+    push_indent(mut out, indent)
+    out.push_str("<!--\n")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.is_empty() {
+            out.push_byte('\n')
+        } else {
+            push_indent(mut out, indent + 1)
+            out.push_str(line)
+            out.push_byte('\n')
+        }
+    }
+    push_indent(mut out, indent)
+    out.push_str("-->\n")
+}
+
+priv fn format_text_block(mut out: std.bytes.Bytes, value: str, indent: u64) {
+    let lines = value.split("\n")
+    for i in 0..lines.len() {
+        let t = lines[i].trim()
+        if !t.is_empty() {
+            push_indent(mut out, indent)
+            out.push_str(t)
+            out.push_byte('\n')
+        }
+    }
+}
+
+priv fn format_element(
+    mut out: std.bytes.Bytes,
+    tag: str,
+    attrs: Vec<btempl_cli.ast.Attribute>,
+    children: Vec<btempl_cli.ast.BodyNode>,
+    self_closing: bool,
+    is_void: bool,
+    indent: u64,
+) {
+    let attrs_str = format_attrs(attrs)
+
+    if is_void {
+        push_indent(mut out, indent)
+        out.push_byte('<')
+        out.push_str(tag)
+        out.push_str(attrs_str)
+        out.push_str(">\n")
+        return
+    }
+
+    if self_closing {
+        push_indent(mut out, indent)
+        out.push_byte('<')
+        out.push_str(tag)
+        out.push_str(attrs_str)
+        out.push_str(" />\n")
+        return
+    }
+
+    let open_tag = "<${tag}${attrs_str}>"
+    let close_tag = "</${tag}>"
+
+    if btempl_cli.ast.is_raw_text_element(tag) {
+        format_raw_text_element(mut out, open_tag, close_tag, children, indent)
+        return
+    }
+
+    // Count non-whitespace-only children to determine inline vs block layout.
+    let non_ws_count: u64 = 0
+    let only_idx: u64 = 0
+    for i in 0..children.len() {
+        if !is_ws_only_text(children[i]) {
+            non_ws_count += 1
+            only_idx = i
+        }
+    }
+
+    if non_ws_count == 0 {
+        push_indent(mut out, indent)
+        out.push_str(open_tag)
+        out.push_str(close_tag)
+        out.push_byte('\n')
+        return
+    }
+
+    if non_ws_count == 1 {
+        match children[only_idx] {
+            .Text { value, .. } => {
+                let t = value.trim()
+                if !t.contains("\n") && open_tag.len() + t.len() + close_tag.len() <= 60 {
+                    push_indent(mut out, indent)
+                    out.push_str(open_tag)
+                    out.push_str(t)
+                    out.push_str(close_tag)
+                    out.push_byte('\n')
+                    return
+                }
+            }
+            .Expr { code, .. } => {
+                let c = code.trim()
+                if !c.contains("\n") && open_tag.len() + c.len() + 4 + close_tag.len() <= 60 {
+                    push_indent(mut out, indent)
+                    out.push_str(open_tag)
+                    out.push_str("{ ")
+                    out.push_str(c)
+                    out.push_str(" }")
+                    out.push_str(close_tag)
+                    out.push_byte('\n')
+                    return
+                }
+            }
+            _ => {}
+        }
+    }
+
+    push_indent(mut out, indent)
+    out.push_str(open_tag)
+    out.push_byte('\n')
+    format_body(mut out, children, indent + 1)
+    push_indent(mut out, indent)
+    out.push_str(close_tag)
+    out.push_byte('\n')
+}
+
+priv fn format_raw_text_element(
+    mut out: std.bytes.Bytes,
+    open_tag: str,
+    close_tag: str,
+    children: Vec<btempl_cli.ast.BodyNode>,
+    indent: u64,
+) {
+    if children.is_empty() {
+        push_indent(mut out, indent)
+        out.push_str(open_tag)
+        out.push_str(close_tag)
+        out.push_byte('\n')
+        return
+    }
+
+    let raw = match children[0] {
+        .Text { value, .. } => value,
+        _ => "",
+    }
+
+    if !raw.contains("\n") {
+        push_indent(mut out, indent)
+        out.push_str(open_tag)
+        if !raw.trim().is_empty() {
+            out.push_str(raw)
+        }
+        out.push_str(close_tag)
+        out.push_byte('\n')
+        return
+    }
+
+    let lines = normalize_raw_lines(raw)
+    if lines.is_empty() {
+        push_indent(mut out, indent)
+        out.push_str(open_tag)
+        out.push_str(close_tag)
+        out.push_byte('\n')
+        return
+    }
+
+    push_indent(mut out, indent)
+    out.push_str(open_tag)
+    out.push_byte('\n')
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.is_empty() {
+            out.push_byte('\n')
+        } else {
+            push_indent(mut out, indent + 1)
+            out.push_str(line)
+            out.push_byte('\n')
+        }
+    }
+    push_indent(mut out, indent)
+    out.push_str(close_tag)
+    out.push_byte('\n')
+}
+
+priv fn format_attrs(attrs: Vec<btempl_cli.ast.Attribute>) -> str {
+    if attrs.is_empty() {
+        return ""
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..attrs.len() {
+        let a = attrs[i]
+        out.push_byte(' ')
+        match a.kind {
+            .Static => {
+                out.push_str(a.name)
+                out.push_str("=\"")
+                out.push_str(a.value)
+                out.push_byte('"')
+            }
+            .Expr => {
+                out.push_str(a.name)
+                out.push_str("={ ")
+                out.push_str(a.value.trim())
+                out.push_str(" }")
+            }
+            .Mixed => {
+                out.push_str(a.name)
+                out.push_str("=\"")
+                for j in 0..a.parts.len() {
+                    let part = a.parts[j]
+                    if part.is_expr {
+                        out.push_str("{ ")
+                        out.push_str(part.value.trim())
+                        out.push_str(" }")
+                    } else {
+                        out.push_str(part.value)
+                    }
+                }
+                out.push_byte('"')
+            }
+            .Bool => {
+                out.push_str(a.name)
+            }
+            .CondBool => {
+                out.push_str(a.name)
+                out.push_str("?={ ")
+                out.push_str(a.value.trim())
+                out.push_str(" }")
+            }
+            .Spread => {
+                out.push_str("{ ")
+                out.push_str(a.value.trim())
+                out.push_str("... }")
+            }
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn is_ws_only_text(node: btempl_cli.ast.BodyNode) -> bool {
+    match node {
+        .Text { value, .. } => value.trim().is_empty(),
+        _ => false,
+    }
+}
+
+priv fn push_indent(mut out: std.bytes.Bytes, level: u64) {
+    for _ in 0..level {
+        out.push_str("    ")
+    }
+}
+
+priv fn trim_trailing_ws(line: str) -> str {
+    let end = line.len()
+    while end > 0 {
+        let b = line.byte(end - 1)
+        if b == ' ' || b == '\t' || b == '\r' {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    line[0..end].clone()
+}
+
+priv fn count_leading_ws(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() {
+        let b = line.byte(n)
+        if b == ' ' || b == '\t' {
+            n += 1
+        } else {
+            break
+        }
+    }
+    n
+}
+
+priv fn normalize_raw_lines(raw: str) -> Vec<str> {
+    let split_lines = raw.split("\n")
+    let trimmed: Vec<str> = []
+    for i in 0..split_lines.len() {
+        trimmed.push(trim_trailing_ws(split_lines[i]))
+    }
+
+    let start: u64 = 0
+    while start < trimmed.len() && trimmed[start].is_empty() {
+        start += 1
+    }
+    let end = trimmed.len()
+    while end > start && trimmed[end - 1].is_empty() {
+        end -= 1
+    }
+
+    let out: Vec<str> = []
+    if start >= end {
+        return out
+    }
+
+    let min_ws = std.u64.MAX
+    for i in start..end {
+        if !trimmed[i].is_empty() {
+            let ws = count_leading_ws(trimmed[i])
+            if ws < min_ws {
+                min_ws = ws
+            }
+        }
+    }
+    if min_ws == std.u64.MAX {
+        min_ws = 0
+    }
+
+    for i in start..end {
+        let line = trimmed[i]
+        if line.is_empty() {
+            out.push("")
+        } else {
+            out.push(line[min_ws..line.len()].clone())
+        }
+    }
+    out
+}

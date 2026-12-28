@@ -1,0 +1,417 @@
+namespace btempl_cli.proxy
+
+/// Upstream HTTP server target for the dev live-reload proxy.
+@derive(std.Eq, std.Show)
+pub struct ProxyTarget {
+    pub host: str,
+    pub port: u16,
+}
+
+/// Error returned when parsing a proxy URL or configuring the proxy fails.
+@derive(std.Eq, std.Show)
+pub struct ProxyError {
+    pub message: str,
+}
+
+/// Path served by the proxy for Server-Sent Events live-reload notifications.
+pub const RELOAD_ENDPOINT: str = "/_btempl/reload"
+
+/// Lightweight browser SSE client script injected into proxied HTML responses.
+pub const RELOAD_SCRIPT: str = "<script>(function(){function connect(){var es=new EventSource(\"/_btempl/reload\");es.addEventListener(\"reload\",function(){window.location.reload();});es.onerror=function(){es.close();setTimeout(connect,1000);};}connect();})();</script>"
+
+/// Returns an ASCII-lowercased copy of `s`, preserving exact byte lengths and indices.
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch {
+        std.Malformed { .. } => s.clone()
+    }
+}
+
+/// Parses an HTTP proxy target URL such as `http://localhost:8080`,
+/// `http://127.0.0.1:3000`, `localhost:8080`, or `127.0.0.1:8080`.
+/// Defaults port to 80 when omitted; rejects unsupported schemes or invalid ports.
+pub fn parse_proxy_url(url: str) -> ProxyTarget fails { ProxyError } {
+    let trimmed = url.trim()
+    if trimmed.is_empty() {
+        fail ProxyError { message: "proxy URL must not be empty" }
+    }
+
+    let rest = trimmed.clone()
+    let scheme_idx: Option<u64> = try {
+        .Some(trimmed.find("://")?)
+    } catch {
+        NotFound { .. } => .None
+    }
+    if scheme_idx is .Some(idx) {
+        let scheme = ascii_lower(trimmed[0..idx].clone())
+        if scheme != "http" {
+            fail ProxyError { message: "unsupported proxy URL scheme '${scheme}' (only http is supported)" }
+        }
+        rest = trimmed[idx + 3..trimmed.len()].clone()
+    }
+
+    // Strip any trailing path component.
+    let slash_idx: Option<u64> = try {
+        .Some(rest.find("/")?)
+    } catch {
+        NotFound { .. } => .None
+    }
+    if slash_idx is .Some(idx) {
+        rest = rest[0..idx].clone()
+    }
+
+    if rest.is_empty() {
+        fail ProxyError { message: "missing host in proxy URL" }
+    }
+
+    // Parse optional bracketed IPv6 literal `[host]:port` or plain `host[:port]`.
+    if rest.starts_with("[") {
+        let close_idx = rest.find("]") catch {
+            NotFound { .. } => fail ProxyError { message: "unterminated IPv6 address in proxy URL" }
+        }
+        let host = rest[1..close_idx].clone()
+        if host.is_empty() {
+            fail ProxyError { message: "missing host in proxy URL" }
+        }
+        let after = rest[close_idx + 1..rest.len()].clone()
+        if after.is_empty() {
+            return ProxyTarget { host, port: 80 }
+        }
+        if !after.starts_with(":") {
+            fail ProxyError { message: "unexpected characters after IPv6 address in proxy URL" }
+        }
+        let port = parse_port(after[1..after.len()].clone())?
+        return ProxyTarget { host, port }
+    }
+
+    let colon_idx: Option<u64> = try {
+        .Some(rest.find(":")?)
+    } catch {
+        NotFound { .. } => .None
+    }
+    match colon_idx {
+        .None => {
+            if rest.contains(" ") || rest.contains("\t") {
+                fail ProxyError { message: "invalid whitespace in proxy host" }
+            }
+            ProxyTarget { host: rest, port: 80 }
+        }
+        .Some(idx) => {
+            let host = rest[0..idx].clone()
+            let port_str = rest[idx + 1..rest.len()].clone()
+            if host.is_empty() {
+                fail ProxyError { message: "missing host in proxy URL" }
+            }
+            if host.contains(" ") || host.contains("\t") {
+                fail ProxyError { message: "invalid whitespace in proxy host" }
+            }
+            let port = parse_port(port_str)?
+            ProxyTarget { host, port }
+        }
+    }
+}
+
+priv fn parse_port(port_str: str) -> u16 fails { ProxyError } {
+    if port_str.is_empty() {
+        fail ProxyError { message: "missing port in proxy URL" }
+    }
+    let parsed = std.num.parse_u64(port_str) catch {
+        std.Malformed { .. } => fail ProxyError { message: "invalid port '${port_str}'" }
+        std.Overflow { .. } => fail ProxyError { message: "port out of range '${port_str}'" }
+    }
+    if parsed == 0 || parsed > 65535 {
+        fail ProxyError { message: "port out of range '${port_str}'" }
+    }
+    parsed.to_u16()
+}
+
+/// Formats the HTTP response headers for a Server-Sent Events stream.
+pub fn format_sse_headers() -> str {
+    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+}
+
+/// Formats a single Server-Sent Events message frame.
+pub fn format_sse_event(event_name: str, data: str) -> str {
+    "event: ${event_name}\ndata: ${data}\n\n"
+}
+
+/// Injects `RELOAD_SCRIPT` immediately before the last `</body>` tag (ASCII case-insensitive),
+/// or appends it to the end if no `</body>` tag is present.
+pub fn inject_reload_script(html: str) -> str {
+    let lower = ascii_lower(html)
+    let needle = "</body>"
+    let last_pos: Option<u64> = .None
+    let search_from: u64 = 0
+    loop {
+        let found: Option<u64> = try {
+            .Some(lower.find_from(needle, search_from)?)
+        } catch {
+            NotFound { .. } => .None
+        }
+        match found {
+            .Some(idx) => {
+                last_pos = .Some(idx)
+                search_from = idx + needle.len()
+            }
+            .None => break
+        }
+    }
+    match last_pos {
+        .Some(idx) => {
+            let out = std.bytes.Bytes.with_capacity(html.len() + RELOAD_SCRIPT.len())
+            out.push_str(html[0..idx].clone())
+            out.push_str(RELOAD_SCRIPT)
+            out.push_str(html[idx..html.len()].clone())
+            out.to_str() catch {
+                std.Malformed { .. } => html.clone()
+            }
+        }
+        .None => {
+            let out = std.bytes.Bytes.with_capacity(html.len() + RELOAD_SCRIPT.len())
+            out.push_str(html)
+            out.push_str(RELOAD_SCRIPT)
+            out.to_str() catch {
+                std.Malformed { .. } => html.clone()
+            }
+        }
+    }
+}
+
+/// Returns `true` if `headers` contains a `Content-Type:` header whose value includes `text/html`
+/// (case-insensitive).
+pub fn is_html_content_type(headers: str) -> bool {
+    let lines = headers.split("\n")
+    for line in lines {
+        let trimmed = ascii_lower(line.trim())
+        if trimmed.starts_with("content-type:") {
+            let val = trimmed[13..trimmed.len()].trim()
+            if val.contains("text/html") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Rewrites a raw HTTP response: if its `Content-Type` is `text/html`, injects `RELOAD_SCRIPT`
+/// into the body and updates (or adds) the `Content-Length` header. Non-HTML or malformed
+/// responses are returned unchanged.
+pub fn rewrite_http_response(raw_response: str) -> str {
+    let sep_idx: Option<u64> = try {
+        .Some(raw_response.find("\r\n\r\n")?)
+    } catch {
+        NotFound { .. } => .None
+    }
+    let .Some(idx) = sep_idx else {
+        return raw_response.clone()
+    }
+
+    let headers = raw_response[0..idx].clone()
+    if !is_html_content_type(headers) {
+        return raw_response.clone()
+    }
+
+    let body = raw_response[idx + 4..raw_response.len()].clone()
+    let new_body = inject_reload_script(body)
+    let new_len = new_body.len()
+
+    let header_lines = headers.split("\r\n")
+    let updated_lines: Vec<str> = []
+    let has_content_length = false
+    for line in header_lines {
+        if ascii_lower(line).starts_with("content-length:") {
+            updated_lines.push("Content-Length: ${new_len}")
+            has_content_length = true
+        } else {
+            updated_lines.push(line.clone())
+        }
+    }
+    if !has_content_length {
+        updated_lines.push("Content-Length: ${new_len}")
+    }
+
+    let out = std.bytes.Bytes.with_capacity(raw_response.len() + RELOAD_SCRIPT.len() + 32)
+    out.push_str(std.text.join(updated_lines, "\r\n"))
+    out.push_str("\r\n\r\n")
+    out.push_str(new_body)
+    out.to_str() catch {
+        std.Malformed { .. } => raw_response.clone()
+    }
+}
+
+/// Extracts the request target path from a raw HTTP request (e.g. `GET /foo HTTP/1.1\r\n...`).
+pub fn extract_request_path(raw_request: str) -> str {
+    let line_end: u64 = try {
+        raw_request.find("\r\n")?
+    } catch {
+        NotFound { .. } => {
+            try {
+                raw_request.find("\n")?
+            } catch {
+                NotFound { .. } => raw_request.len()
+            }
+        }
+    }
+    let first_line = raw_request[0..line_end].trim()
+    if first_line.is_empty() {
+        return ""
+    }
+    let parts = first_line.split(" ")
+    if parts.len() < 2 {
+        return ""
+    }
+    parts[1].clone()
+}
+
+/// Extracts `Content-Length` from an HTTP header block, if present and valid.
+priv fn parse_content_length(headers: str) -> Option<u64> {
+    let lines = headers.split("\n")
+    for line in lines {
+        let trimmed = ascii_lower(line.trim())
+        if trimmed.starts_with("content-length:") {
+            let val = trimmed[15..trimmed.len()].trim()
+            let parsed: Option<u64> = try {
+                .Some(std.num.parse_u64(val)?)
+            } catch {
+                std.Malformed { .. } => .None
+                std.Overflow { .. } => .None
+            }
+            if parsed.is_some() {
+                return parsed
+            }
+        }
+    }
+    .None
+}
+
+/// Returns `true` if `buf` holds a complete HTTP message based on `\r\n\r\n` and `Content-Length`.
+priv fn has_complete_http_message(buf: std.bytes.Bytes, default_body_empty: bool) -> bool {
+    let text = buf.to_str() catch {
+        std.Malformed { .. } => return false
+    }
+    let sep_idx: Option<u64> = try {
+        .Some(text.find("\r\n\r\n")?)
+    } catch {
+        NotFound { .. } => .None
+    }
+    let .Some(idx) = sep_idx else {
+        return false
+    }
+    let headers = text[0..idx].clone()
+    let body_len = text.len() - (idx + 4)
+    match parse_content_length(headers) {
+        .Some(expected) => body_len >= expected
+        .None => default_body_empty
+    }
+}
+
+/// Resolves a `ProxyTarget` into a `std.sys.SocketAddr`.
+priv fn resolve_target_addr(target: ProxyTarget) -> std.sys.SocketAddr fails { std.sys.IoError } {
+    let lower_host = ascii_lower(target.host)
+    if lower_host == "localhost" {
+        return std.sys.SocketAddr.localhost(target.port)
+    }
+    std.sys.SocketAddr.parse_ip(target.host, target.port) catch {
+        std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, target.host)
+    }
+}
+
+/// Dials `target` over TCP, forwards `raw_request`, reads the HTTP response, rewrites HTML
+/// responses with `rewrite_http_response`, and returns the response bytes.
+pub fn forward_request(target: ProxyTarget, raw_request: [u8]) -> Vec<u8> needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = resolve_target_addr(target)?
+    let upstream = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move upstream)
+
+    std.sys.Net.send(upstream, raw_request)?
+
+    let resp = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv(upstream, mut resp)?
+        if n == 0 {
+            break
+        }
+        if has_complete_http_message(resp, false) {
+            break
+        }
+    }
+
+    let text_opt: Option<str> = try {
+        .Some(resp.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    match text_opt {
+        .Some(text) => std.bytes.of_str(rewrite_http_response(text))
+        .None => std.bytes.Bytes.into_vec(move resp)
+    }
+}
+
+/// Handles a single accepted client socket: serves the SSE live-reload endpoint at
+/// `/_btempl/reload` or forwards the HTTP request to `target` with HTML script injection.
+pub fn handle_client_once(client_fd: std.os.Fd, target: ProxyTarget, reload_version: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let req = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv(client_fd, mut req)?
+        if n == 0 {
+            break
+        }
+        if has_complete_http_message(req, true) {
+            break
+        }
+    }
+    if req.is_empty() {
+        return
+    }
+
+    let req_opt: Option<str> = try {
+        .Some(req.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    if req_opt is .Some(req_str) {
+        let path = extract_request_path(req_str)
+        let reload_prefix = "${RELOAD_ENDPOINT}?"
+        if path == RELOAD_ENDPOINT || path.starts_with(reload_prefix) {
+            let payload = std.bytes.Bytes.new()
+            payload.push_str(format_sse_headers())
+            payload.push_str(format_sse_event("connected", "${reload_version}"))
+            std.sys.Net.send(client_fd, payload.view_of())?
+            return
+        }
+    }
+
+    let resp_bytes = forward_request(target, req.view_of())?
+    std.sys.Net.send(client_fd, resp_bytes.view_of())?
+}
+
+/// Binds a TCP listener on `127.0.0.1:<listen_port>`, logs a startup banner to stdio, and
+/// serves incoming connections. If `max_requests == 0`, runs indefinitely; if `max_requests > 0`,
+/// handles `max_requests` connections and exits cleanly.
+pub fn serve_proxy(listen_port: u16, target: ProxyTarget, max_requests: u64) needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.localhost(listen_port)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+
+    let bound_port = std.sys.Net.local_port(listener)?
+    std.sys.Stdio.write_out("btempl proxy listening on http://127.0.0.1:${bound_port} -> http://${target.host}:${target.port}\n")?
+
+    let handled: u64 = 0
+    loop {
+        if max_requests > 0 && handled >= max_requests {
+            break
+        }
+        let client = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move client)
+        handled += 1
+        handle_client_once(client, target, handled)?
+    }
+}

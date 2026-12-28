@@ -1,0 +1,265 @@
+namespace btempl_cli.cli
+
+// ============================================================================
+// 1. CLI argument parsing tests
+// ============================================================================
+
+test "cli: parse_args subcommands and flags" {
+    let gen_full = parse_args([
+        "generate",
+        "views",
+        "--watch",
+        "--proxy=http://localhost:8080",
+        "--proxy-port=7331",
+        "--source-map",
+    ]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert gen_full == .Generate {
+        path: "views",
+        watch: true,
+        proxy_url: .Some("http://localhost:8080"),
+        proxy_port: 7331,
+        source_map: true,
+    }
+
+    let gen_defaults = parse_args(["generate"]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert gen_defaults == .Generate {
+        path: ".",
+        watch: false,
+        proxy_url: .None,
+        proxy_port: 7331,
+        source_map: false,
+    }
+
+    let fmt_check = parse_args(["fmt", "src/views", "--check"]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert fmt_check == .Fmt {
+        path: "src/views",
+        check_only: true,
+        to_stdout: false,
+    }
+
+    let fmt_stdout = parse_args(["fmt", "--stdout"]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert fmt_stdout == .Fmt {
+        path: ".",
+        check_only: false,
+        to_stdout: true,
+    }
+
+    let lsp_custom = parse_args(["lsp", "--blood-cmd=/usr/local/bin/blood"]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert lsp_custom == .Lsp {
+        blood_cmd: "/usr/local/bin/blood",
+    }
+
+    let lsp_default = parse_args(["lsp"]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert lsp_default == .Lsp {
+        blood_cmd: "blood",
+    }
+
+    assert (parse_args(["version"]) catch { CliError { .. } => .Help }) == .Version
+    assert (parse_args(["--version"]) catch { CliError { .. } => .Help }) == .Version
+    assert (parse_args(["-V"]) catch { CliError { .. } => .Help }) == .Version
+    assert (parse_args(["help"]) catch { CliError { .. } => .Version }) == .Help
+    assert (parse_args(["--help"]) catch { CliError { .. } => .Version }) == .Help
+    assert (parse_args(["-h"]) catch { CliError { .. } => .Version }) == .Help
+    assert (parse_args([]) catch { CliError { .. } => .Version }) == .Help
+}
+
+test "cli: parse_args rejects invalid commands and flags" {
+    let invalid_cases: Vec<Vec<str>> = [
+        ["unknown"],
+        ["generate", "--bogus"],
+        ["generate", "--proxy-port=99999"],
+        ["generate", "--proxy-port=notaport"],
+        ["fmt", "--unknown-flag"],
+        ["lsp", "--bad"],
+    ]
+
+    for i in 0..invalid_cases.len() {
+        let failed = try {
+            let _ = parse_args(invalid_cases[i])?
+            false
+        } catch {
+            CliError { .. } => true
+        }
+        assert failed
+    }
+}
+
+// ============================================================================
+// 2. Recursive generate_path + incremental skip + .git exclusion + source maps
+// ============================================================================
+
+test "cli: generate_path multi-directory tree, git skip, source map, and incremental skip" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        std.sys.Fs.make_dir_all("app/pages")?
+        std.sys.Fs.make_dir_all("app/components")?
+        std.sys.Fs.make_dir_all("app/.git")?
+
+        let page_src = "namespace app.pages\n\npub templ Home(title: str) {\n    <h1>{ title }</h1>\n}\n"
+        let btn_src = "namespace app.components\n\npub templ Button(label: str) {\n    <button>{ label }</button>\n}\n"
+        let ignored_src = "namespace ignored\n\ntempl Ignored() {\n    <p>ignored</p>\n}\n"
+
+        std.sys.write_text("app/pages/home.btempl", page_src)?
+        std.sys.write_text("app/components/button.btempl", btn_src)?
+        std.sys.write_text("app/.git/ignored.btempl", ignored_src)?
+
+        let opts = btempl_cli.generate.GenerateOptions {
+            write_source_map: true,
+        }
+
+        let stats1 = btempl_cli.generate.generate_path("app", opts)?
+        assert stats1 == btempl_cli.generate.GenerateStats {
+            discovered: 2,
+            generated: 2,
+            skipped: 0,
+            errors: 0,
+        }
+
+        assert std.sys.Fs.exists("app/pages/home_templ.blood")?
+        assert std.sys.Fs.exists("app/pages/home.btempl.map.json")?
+        assert std.sys.Fs.exists("app/components/button_templ.blood")?
+        assert std.sys.Fs.exists("app/components/button.btempl.map.json")?
+        assert !std.sys.Fs.exists("app/.git/ignored_templ.blood")?
+
+        // Second run with no changes must skip all files without disk churn.
+        let stats2 = btempl_cli.generate.generate_path("app", opts)?
+        assert stats2 == btempl_cli.generate.GenerateStats {
+            discovered: 2,
+            generated: 0,
+            skipped: 2,
+            errors: 0,
+        }
+    }
+}
+
+// ============================================================================
+// 3. Incremental watch_poll_once test
+// ============================================================================
+
+test "cli: watch_poll_once regenerates only modified files" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        std.sys.Fs.make_dir_all("watch_app/views")?
+        std.sys.write_text("watch_app/views/a.btempl", "namespace v\n\ntempl A() {\n    <p>A</p>\n}\n")?
+        std.sys.write_text("watch_app/views/b.btempl", "namespace v\n\ntempl B() {\n    <p>B</p>\n}\n")?
+
+        let state = btempl_cli.generate.WatchState.new()
+        let opts = btempl_cli.generate.GenerateOptions {
+            write_source_map: false,
+        }
+
+        // Initial poll generates both files.
+        let poll1 = btempl_cli.generate.watch_poll_once(mut state, "watch_app", opts)?
+        assert poll1 == btempl_cli.generate.GenerateStats {
+            discovered: 2,
+            generated: 2,
+            skipped: 0,
+            errors: 0,
+        }
+        assert state.generation == 2
+
+        // Second poll with no edits skips both files.
+        let poll2 = btempl_cli.generate.watch_poll_once(mut state, "watch_app", opts)?
+        assert poll2 == btempl_cli.generate.GenerateStats {
+            discovered: 2,
+            generated: 0,
+            skipped: 2,
+            errors: 0,
+        }
+        assert state.generation == 2
+
+        // Editing only a.btempl regenerates only a.btempl.
+        std.sys.write_text("watch_app/views/a.btempl", "namespace v\n\ntempl A() {\n    <p>A updated</p>\n}\n")?
+        let poll3 = btempl_cli.generate.watch_poll_once(mut state, "watch_app", opts)?
+        assert poll3 == btempl_cli.generate.GenerateStats {
+            discovered: 2,
+            generated: 1,
+            skipped: 1,
+            errors: 0,
+        }
+        assert state.generation == 3
+
+        let generated_a = std.sys.Fs.read_text("watch_app/views/a_templ.blood")?
+        assert generated_a.contains("A updated")
+    }
+}
+
+// ============================================================================
+// 4. run_fmt check, in-place format, and idempotency
+// ============================================================================
+
+test "cli: run_fmt check fails on messy file, formats in-place, then passes idempotently" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        std.sys.Fs.make_dir_all("fmt_app")?
+        let messy = "templ   Card( title: str ) {\n<div   class=\"card\"  >{title}</div>\n}\n"
+        std.sys.write_text("fmt_app/card.btempl", messy)?
+
+        // --check fails on unformatted file.
+        let check1 = run_fmt("fmt_app", true, false)?
+        assert check1 == 1
+
+        // In-place format succeeds and rewrites the file.
+        let fmt_rc = run_fmt("fmt_app", false, false)?
+        assert fmt_rc == 0
+
+        let after_fmt = std.sys.Fs.read_text("fmt_app/card.btempl")?
+        assert after_fmt != messy
+
+        // Subsequent --check passes.
+        let check2 = run_fmt("fmt_app", true, false)?
+        assert check2 == 0
+
+        // Formatting again is strictly idempotent.
+        let fmt_rc2 = run_fmt("fmt_app", false, false)?
+        assert fmt_rc2 == 0
+        let after_fmt2 = std.sys.Fs.read_text("fmt_app/card.btempl")?
+        assert after_fmt2 == after_fmt
+    }
+}
+
+// ============================================================================
+// 5. Parse error handling in generate_path
+// ============================================================================
+
+test "cli: generate_path records parse errors without crashing batch" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        std.sys.Fs.make_dir_all("err_app")?
+        std.sys.write_text("err_app/good.btempl", "namespace err_app\n\ntempl Good() {\n    <p>ok</p>\n}\n")?
+        std.sys.write_text("err_app/bad.btempl", "namespace err_app\n\ntempl Bad() {\n    <div><span>unclosed</div>\n}\n")?
+
+        let stats = btempl_cli.generate.generate_path("err_app", btempl_cli.generate.GenerateOptions {})?
+        assert stats.discovered == 2
+        assert stats.generated == 1
+        assert stats.errors == 1
+        assert std.sys.Fs.exists("err_app/good_templ.blood")?
+        assert !std.sys.Fs.exists("err_app/bad_templ.blood")?
+    }
+}
