@@ -1,0 +1,129 @@
+namespace btempl_ui
+
+/// Tab descriptor rendered by `Tabs`, including a zero-allocation `u64` count badge.
+@derive(std.Eq, std.Show)
+pub struct TabItem {
+    pub id: str
+    pub label: str
+    pub active: bool
+    pub count: u64
+}
+
+// Accessible, HTMX-friendly button supporting variants, conditional `disabled`, and spread attributes.
+pub templ Button(label: str, variant: str, disabled: bool, extra: btempl.Attrs) {
+    if variant == "destructive" {
+        <button type="button" class="ui-btn ui-btn-destructive" disabled?={ disabled } { extra... }>{ label }</button>
+    } else if variant == "outline" {
+        <button type="button" class="ui-btn ui-btn-outline" disabled?={ disabled } { extra... }>{ label }</button>
+    } else if variant == "ghost" {
+        <button type="button" class="ui-btn ui-btn-ghost" disabled?={ disabled } { extra... }>{ label }</button>
+    } else if variant == "secondary" {
+        <button type="button" class="ui-btn ui-btn-secondary" disabled?={ disabled } { extra... }>{ label }</button>
+    } else {
+        <button type="button" class="ui-btn ui-btn-primary" disabled?={ disabled } { extra... }>{ label }</button>
+    }
+}
+
+// Compact status badge with semantic tone styling.
+pub templ Badge(label: str, tone: str) {
+    <span class="ui-badge ui-badge-{ tone }" data-tone={ tone }>{ label }</span>
+}
+
+// Composable card container with heading, optional subtitle, and `{ children... }` body slot.
+pub templ Card(title: str, subtitle: str) {
+    <section class="ui-card">
+        <header class="ui-card-header">
+            <h3 class="ui-card-title">{ title }</h3>
+            if !subtitle.is_empty() {
+                <p class="ui-card-subtitle">{ subtitle }</p>
+            }
+        </header>
+        <div class="ui-card-body">
+            { children... }
+        </div>
+    </section>
+}
+
+// Accessible form input with conditional `required` boolean attribute.
+pub templ Input(name: str, input_type: str, value: str, placeholder: str, required: bool) {
+    <input class="ui-input" id={ name } name={ name } type={ input_type } value={ value } placeholder={ placeholder } required?={ required }>
+}
+
+// Accessible form field wrapper pairing a label, control slot (`{ children... }`), and optional validation error.
+pub templ FormField(id: str, label: str, error_msg: Option<str>) {
+    <div class="ui-field">
+        <label class="ui-label" for={ id }>{ label }</label>
+        <div class="ui-field-control">
+            { children... }
+        </div>
+        if error_msg is .Some(msg) {
+            <p class="ui-field-error" id="{ id }-error" role="alert">{ msg }</p>
+        }
+    </div>
+}
+
+// Accessible inline alert banner with semantic tone.
+pub templ Alert(title: str, message: str, tone: str) {
+    <div class="ui-alert ui-alert-{ tone }" role="alert" data-tone={ tone }>
+        <strong class="ui-alert-title">{ title }</strong>
+        <p class="ui-alert-message">{ message }</p>
+    </div>
+}
+
+// Accessible, HTMX-dismissible toast notification.
+pub templ Toast(id: str, message: str, tone: str) {
+    <div id={ id } class="ui-toast ui-toast-{ tone }" role="status" aria-live="polite" data-tone={ tone }>
+        <span class="ui-toast-message">{ message }</span>
+        <button type="button" class="ui-toast-close" aria-label="Dismiss notification" hx-delete="/toasts/{ id }" hx-target="#{ id }" hx-swap="outerHTML">Close</button>
+    </div>
+}
+
+// Accessible native modal dialog using conditional `open` attribute and `{ children... }` body slot.
+pub templ Dialog(id: str, title: str, open: bool) {
+    <dialog id={ id } class="ui-dialog" aria-modal="true" aria-labelledby="{ id }-title" open?={ open }>
+        <header class="ui-dialog-header">
+            <h2 id="{ id }-title" class="ui-dialog-title">{ title }</h2>
+        </header>
+        <div class="ui-dialog-body">
+            { children... }
+        </div>
+    </dialog>
+}
+
+// Accessible WAI-ARIA tablist with HTMX tab switching and direct zero-alloc `{ tab.count }` rendering.
+pub templ Tabs(items: Vec<TabItem>) {
+    <nav class="ui-tabs" role="tablist">
+        for tab in items {
+            if tab.active {
+                <button type="button" id="tab-{ tab.id }" class="ui-tab ui-tab-active" role="tab" aria-selected="true" aria-controls="panel-{ tab.id }" hx-get="/tabs/{ tab.id }" hx-target="#tab-panel" hx-swap="innerHTML">
+                    <span class="ui-tab-label">{ tab.label }</span>
+                    <span class="ui-tab-count">{ tab.count }</span>
+                </button>
+            } else {
+                <button type="button" id="tab-{ tab.id }" class="ui-tab" role="tab" aria-selected="false" aria-controls="panel-{ tab.id }" hx-get="/tabs/{ tab.id }" hx-target="#tab-panel" hx-swap="innerHTML">
+                    <span class="ui-tab-label">{ tab.label }</span>
+                    <span class="ui-tab-count">{ tab.count }</span>
+                </button>
+            }
+        }
+    </nav>
+}
+
+// Generic list component rendering any `T: btempl.Render` rows with zero intermediate allocations.
+pub templ DataList<T: btempl.Render>(heading: str, rows: Vec<T>) {
+    <section class="ui-data-list" aria-label={ heading }>
+        <header class="ui-data-list-header">
+            <h3 class="ui-data-list-heading">{ heading }</h3>
+            <span class="ui-data-list-total">{ rows.len() }</span>
+        </header>
+        if rows.is_empty() {
+            <p class="ui-data-list-empty">No items found.</p>
+        } else {
+            <ul class="ui-data-list-items">
+                for row in rows {
+                    <li class="ui-data-list-item">{ row }</li>
+                }
+            </ul>
+        }
+    </section>
+}

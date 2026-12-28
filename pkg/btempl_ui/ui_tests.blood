@@ -1,0 +1,295 @@
+/// Unit tests, zero-allocation budget verification, and native benchmark for `pkg/btempl_ui`.
+namespace btempl_ui
+
+// ============================================================================
+// Fixture builders
+// ============================================================================
+
+priv fn make_htmx_button_attrs() -> btempl.Attrs {
+    let attrs = btempl.Attrs.new()
+    attrs.set("id", "save-profile-btn")
+    attrs.set("hx-post", "/api/profile")
+    attrs.set("hx-target", "#toast-stack")
+    attrs.set("hx-swap", "beforeend")
+    attrs.flag("data-loading-disable", true)
+    attrs
+}
+
+priv fn make_sample_tabs() -> Vec<TabItem> {
+    [
+        TabItem { id: "overview", label: "Overview", active: true, count: 12 }
+        TabItem { id: "deploys", label: "Deployments", active: false, count: 4096 }
+        TabItem { id: "alerts", label: "Alerts", active: false, count: 0 }
+    ]
+}
+
+// ============================================================================
+// Unit tests for all 10 components
+// ============================================================================
+
+test "Button renders variants, conditional disabled, spread attrs, and escapes XSS" {
+    let extra = make_htmx_button_attrs()
+    extra.set("href", "javascript:alert(1)")
+    extra.set("bad name", "dropped")
+
+    let w = btempl.Writer.with_capacity(1024)
+    Button(mut w, "Save <Changes> & Go", "primary", false, extra)?
+    let html = w.to_str()
+
+    assert html.contains("class=\"ui-btn ui-btn-primary\"")
+    assert !html.contains(" disabled")
+    assert html.contains(" id=\"save-profile-btn\"")
+    assert html.contains(" hx-post=\"/api/profile\"")
+    assert html.contains(" data-loading-disable")
+    assert html.contains(" href=\"about:invalid\"")
+    assert !html.contains("bad name")
+    assert html.contains(">Save &lt;Changes&gt; &amp; Go</button>")
+
+    w.clear()
+    Button(mut w, "Delete", "destructive", true, btempl.Attrs.new())?
+    let del_html = w.to_str()
+    assert del_html.contains("class=\"ui-btn ui-btn-destructive\" disabled>")
+    assert del_html.contains(">Delete</button>")
+
+    w.clear()
+    Button(mut w, "Cancel", "outline", false, btempl.Attrs.new())?
+    assert w.to_str().contains("class=\"ui-btn ui-btn-outline\"")
+
+    w.clear()
+    Button(mut w, "More", "ghost", false, btempl.Attrs.new())?
+    assert w.to_str().contains("class=\"ui-btn ui-btn-ghost\"")
+
+    w.clear()
+    Button(mut w, "Draft", "secondary", false, btempl.Attrs.new())?
+    assert w.to_str().contains("class=\"ui-btn ui-btn-secondary\"")
+}
+
+test "Badge renders semantic tone and escapes XSS in label and tone" {
+    let w = btempl.Writer.with_capacity(512)
+    Badge(mut w, "<script>alert(1)</script>", "success\" onclick=\"evil()")?
+    let html = w.to_str()
+
+    assert html.contains("class=\"ui-badge ui-badge-success&quot; onclick=&quot;evil()\"")
+    assert html.contains("data-tone=\"success&quot; onclick=&quot;evil()\"")
+    assert html.contains(">&lt;script&gt;alert(1)&lt;/script&gt;</span>")
+    assert !html.contains("<script>")
+}
+
+test "Card renders title, optional subtitle, and children slot" {
+    let w = btempl.Writer.with_capacity(512)
+    Card(mut w, "Workspace <Main>", "Zero-GC & fast", { mut w =>
+        Badge(mut w, "Live", "success")?
+    })?
+    let html = w.to_str()
+
+    assert html.contains("<section class=\"ui-card\">")
+    assert html.contains("<h3 class=\"ui-card-title\">Workspace &lt;Main&gt;</h3>")
+    assert html.contains("<p class=\"ui-card-subtitle\">Zero-GC &amp; fast</p>")
+    assert html.contains("<div class=\"ui-card-body\"><span class=\"ui-badge ui-badge-success\"")
+
+    // Empty subtitle omits the <p> element
+    w.clear()
+    Card(mut w, "Compact Card", "", { mut w =>
+        w.write_str("<p>Body</p>")?
+    })?
+    let compact = w.to_str()
+    assert !compact.contains("ui-card-subtitle")
+    assert compact.contains("<div class=\"ui-card-body\"><p>Body</p></div>")
+}
+
+test "Input and FormField compose with conditional required and optional error" {
+    let w = btempl.Writer.with_capacity(1024)
+    FormField(mut w, "email", "Email <Address>", .Some("Must be a valid \"email\" & domain"), { mut w =>
+        Input(mut w, "email", "email", "ada@example.com", "you@domain.com", true)?
+    })?
+    let html = w.to_str()
+
+    assert html.contains("<label class=\"ui-label\" for=\"email\">Email &lt;Address&gt;</label>")
+    assert html.contains("<input class=\"ui-input\" id=\"email\" name=\"email\" type=\"email\" value=\"ada@example.com\" placeholder=\"you@domain.com\" required>")
+    assert html.contains("<p class=\"ui-field-error\" id=\"email-error\" role=\"alert\">Must be a valid &quot;email&quot; &amp; domain</p>")
+
+    // Without error_msg and with required=false
+    w.clear()
+    FormField(mut w, "nickname", "Nickname", .None, { mut w =>
+        Input(mut w, "nickname", "text", "", "Optional", false)?
+    })?
+    let ok_html = w.to_str()
+    assert !ok_html.contains(" required")
+    assert !ok_html.contains("ui-field-error")
+}
+
+test "Alert and Toast render accessible ARIA roles, HTMX dismiss, and escape XSS" {
+    let w = btempl.Writer.with_capacity(1024)
+    Alert(mut w, "Deploy <Failed>", "Check logs & retry", "danger")?
+    let alert_html = w.to_str()
+
+    assert alert_html.contains("class=\"ui-alert ui-alert-danger\" role=\"alert\" data-tone=\"danger\"")
+    assert alert_html.contains("<strong class=\"ui-alert-title\">Deploy &lt;Failed&gt;</strong>")
+    assert alert_html.contains("<p class=\"ui-alert-message\">Check logs &amp; retry</p>")
+
+    w.clear()
+    Toast(mut w, "toast-42", "Saved <b>profile</b>", "info")?
+    let toast_html = w.to_str()
+
+    assert toast_html.contains("id=\"toast-42\" class=\"ui-toast ui-toast-info\" role=\"status\" aria-live=\"polite\" data-tone=\"info\"")
+    assert toast_html.contains("<span class=\"ui-toast-message\">Saved &lt;b&gt;profile&lt;/b&gt;</span>")
+    assert toast_html.contains("hx-delete=\"/toasts/toast-42\"")
+    assert toast_html.contains("hx-target=\"#toast-42\"")
+    assert toast_html.contains("hx-swap=\"outerHTML\"")
+}
+
+test "Dialog renders conditional open attribute, ARIA labelling, and children" {
+    let w = btempl.Writer.with_capacity(512)
+    Dialog(mut w, "confirm-del", "Confirm <Delete>", true, { mut w =>
+        Button(mut w, "Confirm", "destructive", false, btempl.Attrs.new())?
+    })?
+    let open_html = w.to_str()
+
+    assert open_html.contains("<dialog id=\"confirm-del\" class=\"ui-dialog\" aria-modal=\"true\" aria-labelledby=\"confirm-del-title\" open>")
+    assert open_html.contains("<h2 id=\"confirm-del-title\" class=\"ui-dialog-title\">Confirm &lt;Delete&gt;</h2>")
+    assert open_html.contains("ui-btn-destructive")
+
+    w.clear()
+    Dialog(mut w, "closed-dlg", "Hidden", false, { mut w =>
+        w.write_str("<p>Hidden body</p>")?
+    })?
+    let closed_html = w.to_str()
+    assert closed_html.contains("<dialog id=\"closed-dlg\" class=\"ui-dialog\" aria-modal=\"true\" aria-labelledby=\"closed-dlg-title\">")
+    assert !closed_html.contains(" open>")
+}
+
+test "Tabs renders ARIA tablist, HTMX links, and direct u64 counts" {
+    let tabs = make_sample_tabs()
+    tabs.push(TabItem { id: "xss", label: "<Events> & Logs", active: false, count: 9876543210 })
+
+    let w = btempl.Writer.with_capacity(2048)
+    Tabs(mut w, tabs)?
+    let html = w.to_str()
+
+    assert html.contains("<nav class=\"ui-tabs\" role=\"tablist\">")
+    assert html.contains("id=\"tab-overview\" class=\"ui-tab ui-tab-active\" role=\"tab\" aria-selected=\"true\" aria-controls=\"panel-overview\" hx-get=\"/tabs/overview\"")
+    assert html.contains("<span class=\"ui-tab-label\">Overview</span><span class=\"ui-tab-count\">12</span>")
+    assert html.contains("id=\"tab-deploys\" class=\"ui-tab\" role=\"tab\" aria-selected=\"false\" aria-controls=\"panel-deploys\" hx-get=\"/tabs/deploys\"")
+    assert html.contains("<span class=\"ui-tab-count\">4096</span>")
+    assert html.contains("<span class=\"ui-tab-count\">0</span>")
+    assert html.contains("<span class=\"ui-tab-label\">&lt;Events&gt; &amp; Logs</span><span class=\"ui-tab-count\">9876543210</span>")
+}
+
+test "DataList generic template instantiates for both u64 and str with XSS escaping" {
+    let nums: Vec<u64> = [10, 2048, 999999]
+    let w = btempl.Writer.with_capacity(1024)
+    DataList<u64>(mut w, "Latency (ns)", nums)?
+    let num_html = w.to_str()
+
+    assert num_html.contains("<section class=\"ui-data-list\" aria-label=\"Latency (ns)\">")
+    assert num_html.contains("<span class=\"ui-data-list-total\">3</span>")
+    assert num_html.contains("<li class=\"ui-data-list-item\">10</li>")
+    assert num_html.contains("<li class=\"ui-data-list-item\">2048</li>")
+    assert num_html.contains("<li class=\"ui-data-list-item\">999999</li>")
+
+    let labels: Vec<str> = ["alpha", "<script>xss</script>", "a & b"]
+    w.clear()
+    DataList<str>(mut w, "Active <Tags>", labels)?
+    let str_html = w.to_str()
+
+    assert str_html.contains("aria-label=\"Active &lt;Tags&gt;\"")
+    assert str_html.contains("<span class=\"ui-data-list-total\">3</span>")
+    assert str_html.contains("<li class=\"ui-data-list-item\">alpha</li>")
+    assert str_html.contains("<li class=\"ui-data-list-item\">&lt;script&gt;xss&lt;/script&gt;</li>")
+    assert str_html.contains("<li class=\"ui-data-list-item\">a &amp; b</li>")
+    assert !str_html.contains("<script>")
+
+    // Empty state
+    let empty: Vec<u64> = []
+    w.clear()
+    DataList<u64>(mut w, "Empty Metrics", empty)?
+    let empty_html = w.to_str()
+    assert empty_html.contains("<span class=\"ui-data-list-total\">0</span>")
+    assert empty_html.contains("<p class=\"ui-data-list-empty\">No items found.</p>")
+}
+
+// ============================================================================
+// Zero-allocation composition helper & @budget(max_heap_allocs: 0) test
+// ============================================================================
+
+@budget(max_heap_allocs: 0)
+priv fn render_full_ui_page(
+    mut w: btempl.Writer,
+    tabs: Vec<TabItem>,
+    btn_attrs: btempl.Attrs,
+    empty_attrs: btempl.Attrs,
+    metric_rows: Vec<u64>,
+    tag_rows: Vec<str>,
+    field_error: Option<str>,
+) fails { std.sys.IoError } {
+    Card(mut w, "btempl UI Kit Dashboard", "Zero-GC server-rendered components", { mut w =>
+        Tabs(mut w, tabs)?
+        Alert(mut w, "System Healthy", "All edge workers operating within p99 budget.", "success")?
+        FormField(mut w, "project-name", "Project Name", field_error, { mut w =>
+            Input(mut w, "project-name", "text", "btempl-ui", "Enter project name", true)?
+        })?
+        Badge(mut w, "v1.0.0", "info")?
+        Button(mut w, "Save Settings", "primary", false, btn_attrs)?
+        Button(mut w, "Reset", "outline", true, empty_attrs)?
+        Toast(mut w, "toast-saved", "Configuration synchronized.", "success")?
+        Dialog(mut w, "deploy-dialog", "Confirm Production Deploy", false, { mut w =>
+            Button(mut w, "Proceed", "destructive", false, empty_attrs)?
+        })?
+        DataList<u64>(mut w, "Request Latencies (us)", metric_rows)?
+        DataList<str>(mut w, "Active Regions", tag_rows)?
+    })?
+}
+
+test "full multi-component UI page renders with zero heap allocations" {
+    let tabs = make_sample_tabs()
+    let btn_attrs = make_htmx_button_attrs()
+    let empty_attrs = btempl.Attrs.new()
+    let metric_rows: Vec<u64> = [42, 118, 256, 512]
+    let tag_rows: Vec<str> = ["us-east", "eu-central", "ap-northeast"]
+    let field_error: Option<str> = .Some("Slug must be lowercase")
+
+    let w = btempl.Writer.with_capacity(8192)
+    render_full_ui_page(mut w, tabs, btn_attrs, empty_attrs, metric_rows, tag_rows, field_error)?
+
+    let html = w.to_str()
+    assert html.contains("btempl UI Kit Dashboard")
+    assert html.contains("role=\"tablist\"")
+    assert html.contains("ui-alert-success")
+    assert html.contains("Slug must be lowercase")
+    assert html.contains("ui-badge-info")
+    assert html.contains("hx-post=\"/api/profile\"")
+    assert html.contains("ui-toast-success")
+    assert html.contains("id=\"deploy-dialog\"")
+    assert html.contains("<li class=\"ui-data-list-item\">512</li>")
+    assert html.contains("<li class=\"ui-data-list-item\">eu-central</li>")
+}
+
+// ============================================================================
+// Native Blood benchmark (`blood bench pkg/btempl_ui/ui_tests.blood`)
+// ============================================================================
+
+/// Benchmarks composing all 10 `btempl_ui` components into a single reused `btempl.Writer`.
+@overflow(wrap)
+pub fn bench_btempl_ui_kit(mut b: std.perf.Bencher) -> u64 {
+    let tabs = make_sample_tabs()
+    let btn_attrs = make_htmx_button_attrs()
+    let empty_attrs = btempl.Attrs.new()
+    let metric_rows: Vec<u64> = [12, 34, 56, 78, 90, 128, 256, 512]
+    let tag_rows: Vec<str> = ["us-east", "eu-central", "ap-northeast"]
+    let field_error: Option<str> = .None
+    let w = btempl.Writer.with_capacity(8192)
+    let acc: u64 = 0
+    while b.step() {
+        w.clear()
+        let ok = try {
+            render_full_ui_page(mut w, tabs, btn_attrs, empty_attrs, metric_rows, tag_rows, field_error)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok {
+            acc = acc + w.len()
+        }
+    }
+    acc.black_box()
+}

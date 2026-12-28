@@ -1,0 +1,9 @@
+/// Zero-GC, capability-free (`caps: []`) shadcn-inspired HTML UI component kit for Blood + btempl.
+Package {
+    name: "btempl_ui"
+    src: "."
+    deps: [
+        Dep { name: "btempl" }
+    ]
+    caps: []
+}
