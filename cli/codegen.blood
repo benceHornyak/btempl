@@ -178,8 +178,9 @@ priv fn emit_templ_decl(mut g: Generator, decl: btempl_cli.ast.TemplDecl) {
         write_mapped(mut g, formatted, p.span)
     }
 
-    if btempl_cli.ast.templ_uses_children(decl) {
-        write(mut g, ", children: (mut btempl.Writer) -> () fails { std.sys.IoError }")
+    let uses_children = btempl_cli.ast.templ_uses_children(decl)
+    if uses_children {
+        write(mut g, ", children: (mut btempl.Writer) -> () fails E")
     }
 
     write(mut g, ")")
@@ -204,6 +205,9 @@ priv fn emit_templ_decl(mut g: Generator, decl: btempl_cli.ast.TemplDecl) {
             write(mut g, ", ")
             write(mut g, fc)
         }
+    }
+    if uses_children && !seen_fails.contains("E") {
+        write(mut g, ", E")
     }
     writeln(mut g, " } {")
 
