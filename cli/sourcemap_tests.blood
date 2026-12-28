@@ -1,0 +1,205 @@
+namespace btempl_cli.sourcemap
+
+priv fn pos(line: u64, col: u64) -> btempl_cli.ast.Position {
+    btempl_cli.ast.Position { offset: 0, line, col }
+}
+
+test "SourceMap.new initializes empty mappings and paths" {
+    let sm = SourceMap.new("views/page.btempl", "views/page_templ.blood")
+    assert sm.source_path == "views/page.btempl"
+    assert sm.target_path == "views/page_templ.blood"
+    assert sm.mappings.is_empty()
+    assert sm.src_to_gen(1, 1).is_none()
+    assert sm.gen_to_src(1, 1).is_none()
+}
+
+test "src_to_gen exact match, mid-span delta, and end-of-span boundary" {
+    let sm = SourceMap.new("a.btempl", "a_templ.blood")
+    // Source line 3 col 5..=14 (length 9) -> Gen line 12 col 20..=29
+    sm.add(3, 5, 12, 20, 9)
+
+    // Exact start of span
+    assert sm.src_to_gen(3, 5) == .Some(pos(12, 20))
+    // Mid-span offset (+4)
+    assert sm.src_to_gen(3, 9) == .Some(pos(12, 24))
+    // End-of-span boundary (src_col + length = 14)
+    assert sm.src_to_gen(3, 14) == .Some(pos(12, 29))
+}
+
+test "gen_to_src exact match, mid-span delta, and end-of-span boundary" {
+    let sm = SourceMap.new("a.btempl", "a_templ.blood")
+    sm.add(3, 5, 12, 20, 9)
+
+    // Exact start of span
+    assert sm.gen_to_src(12, 20) == .Some(pos(3, 5))
+    // Mid-span offset (+4)
+    assert sm.gen_to_src(12, 24) == .Some(pos(3, 9))
+    // End-of-span boundary (gen_col + length = 29)
+    assert sm.gen_to_src(12, 29) == .Some(pos(3, 14))
+}
+
+test "nearest preceding mapping fallback on same line and unmapped line returns None" {
+    let sm = SourceMap.new("a.btempl", "a_templ.blood")
+    // Two mappings on source line 5 -> generated line 18
+    sm.add(5, 4, 18, 10, 6)   // src [4..=10]  -> gen [10..=16]
+    sm.add(5, 20, 18, 35, 5)  // src [20..=25] -> gen [35..=40]
+
+    // Before the first mapping on line 5 -> no preceding mapping
+    assert sm.src_to_gen(5, 1).is_none()
+    assert sm.src_to_gen(5, 3).is_none()
+    assert sm.gen_to_src(18, 9).is_none()
+
+    // Between first and second mapping: falls back to first mapping preserving delta
+    // src col 14 => delta from 4 is 10 => gen col 10 + 10 = 20
+    assert sm.src_to_gen(5, 14) == .Some(pos(18, 20))
+    // gen col 20 => delta from 10 is 10 => src col 4 + 10 = 14
+    assert sm.gen_to_src(18, 20) == .Some(pos(5, 14))
+
+    // Past the second mapping: falls back to second mapping preserving delta
+    // src col 30 => delta from 20 is 10 => gen col 35 + 10 = 45
+    assert sm.src_to_gen(5, 30) == .Some(pos(18, 45))
+    // gen col 45 => delta from 35 is 10 => src col 20 + 10 = 30
+    assert sm.gen_to_src(18, 45) == .Some(pos(5, 30))
+
+    // Unmapped lines return .None
+    assert sm.src_to_gen(1, 1).is_none()
+    assert sm.src_to_gen(6, 4).is_none()
+    assert sm.gen_to_src(17, 10).is_none()
+    assert sm.gen_to_src(19, 10).is_none()
+}
+
+test "exact span beats preceding mapping and handles out-of-order insertions" {
+    let sm = SourceMap.new("a.btempl", "a_templ.blood")
+    // Insert later column first, earlier column second
+    sm.add(2, 25, 10, 40, 4)
+    sm.add(2, 5, 10, 12, 8)
+
+    // Inside earlier mapping
+    assert sm.src_to_gen(2, 8) == .Some(pos(10, 15))
+    // Between mappings -> falls back to col 5 mapping
+    assert sm.src_to_gen(2, 18) == .Some(pos(10, 25))
+    // Inside later mapping
+    assert sm.src_to_gen(2, 27) == .Some(pos(10, 42))
+    // Past later mapping -> falls back to col 25 mapping
+    assert sm.src_to_gen(2, 32) == .Some(pos(10, 47))
+
+    // Nested span: outer [5..=25], inner [10..=15]
+    let nested = SourceMap.new("nested.btempl", "nested_templ.blood")
+    nested.add(1, 5, 1, 50, 20)
+    nested.add(1, 10, 1, 100, 5)
+
+    // Inside inner span -> picks inner (larger src_col)
+    assert nested.src_to_gen(1, 12) == .Some(pos(1, 102))
+    // Past inner span but still inside outer span -> exact outer span wins over inner preceding
+    assert nested.src_to_gen(1, 20) == .Some(pos(1, 65))
+}
+
+test "bidirectional round-trip across multi-line file with multiple mappings per line" {
+    let sm = SourceMap.new("views/dashboard.btempl", "views/dashboard_templ.blood")
+    // Line 1: templ signature & parameter
+    sm.add(1, 1, 8, 1, 14)
+    sm.add(1, 16, 8, 22, 10)
+    // Line 4: two expressions on the same template line mapped to different generated lines
+    sm.add(4, 9, 15, 18, 5)
+    sm.add(4, 22, 17, 18, 8)
+    // Line 9: multiple tokens on same source and generated line
+    sm.add(9, 5, 25, 12, 4)
+    sm.add(9, 12, 25, 24, 6)
+    sm.add(9, 25, 25, 40, 3)
+
+    let probes: Vec<btempl_cli.ast.Position> = [
+        pos(1, 1),
+        pos(1, 7),
+        pos(1, 15),
+        pos(1, 16),
+        pos(1, 21),
+        pos(1, 26),
+        pos(4, 9),
+        pos(4, 12),
+        pos(4, 14),
+        pos(4, 22),
+        pos(4, 26),
+        pos(4, 30),
+        pos(9, 5),
+        pos(9, 7),
+        pos(9, 12),
+        pos(9, 15),
+        pos(9, 18),
+        pos(9, 25),
+        pos(9, 28),
+    ]
+
+    for src_pos in probes {
+        let gen_opt = sm.src_to_gen(src_pos.line, src_pos.col)
+        assert gen_opt.is_some()
+        let .Some(gen_pos) = gen_opt else { return }
+        let back_opt = sm.gen_to_src(gen_pos.line, gen_pos.col)
+        assert back_opt == .Some(src_pos)
+    }
+}
+
+test "zero-length mapping translates exact anchor position" {
+    let sm = SourceMap.new("z.btempl", "z_templ.blood")
+    sm.add(3, 10, 7, 15, 0)
+
+    assert sm.src_to_gen(3, 10) == .Some(pos(7, 15))
+    assert sm.gen_to_src(7, 15) == .Some(pos(3, 10))
+    // After anchor falls back preserving delta
+    assert sm.src_to_gen(3, 13) == .Some(pos(7, 18))
+    assert sm.gen_to_src(7, 18) == .Some(pos(3, 13))
+}
+
+test "JSON serialization and deserialization round-trip" {
+    let sm = SourceMap.new("templates/index.btempl", "templates/index_templ.blood")
+    sm.add(1, 1, 5, 1, 12)
+    sm.add(3, 8, 11, 20, 6)
+    sm.add(3, 18, 12, 20, 9)
+
+    let encoded = sm.to_json()
+    assert encoded.contains("templates/index.btempl")
+    assert encoded.contains("templates/index_templ.blood")
+
+    let decoded = SourceMap.from_json(encoded) catch {
+        std.json.Bad { .. } => {
+            assert false
+            SourceMap.new("", "")
+        }
+    }
+    assert decoded == sm
+    assert decoded.src_to_gen(3, 11) == .Some(pos(11, 23))
+    assert decoded.gen_to_src(12, 25) == .Some(pos(3, 23))
+}
+
+test "JSON round-trip for empty SourceMap" {
+    let sm = SourceMap.new("empty.btempl", "empty_templ.blood")
+    let encoded = sm.to_json()
+    let decoded = SourceMap.from_json(encoded) catch {
+        std.json.Bad { .. } => {
+            assert false
+            SourceMap.new("", "")
+        }
+    }
+    assert decoded == sm
+    assert decoded.mappings.is_empty()
+}
+
+test "from_json fails with std.json.Bad on malformed JSON" {
+    let bad_inputs: Vec<str> = [
+        "",
+        "{not json",
+        "[]",
+        "{\"source_path\": \"a.btempl\"}",
+        "{\"source_path\": 123, \"target_path\": \"b\", \"mappings\": []}",
+    ]
+
+    for raw in bad_inputs {
+        let failed = false
+        let _ = SourceMap.from_json(raw) catch {
+            std.json.Bad { .. } => {
+                failed = true
+                SourceMap.new("", "")
+            }
+        }
+        assert failed
+    }
+}

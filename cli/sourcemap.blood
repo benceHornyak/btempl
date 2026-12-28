@@ -1,0 +1,159 @@
+/// Bidirectional source map between `.btempl` templates and generated `*_templ.blood` files.
+/// Supports exact span-based translation with column-delta preservation, fallback to the
+/// nearest preceding mapping on the same line, and JSON serialization.
+namespace btempl_cli.sourcemap
+
+/// A single bidirectional span mapping between a `.btempl` source file and its generated Blood file.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub struct Mapping {
+    pub src_line: u64,
+    pub src_col: u64,
+    pub gen_line: u64,
+    pub gen_col: u64,
+    pub length: u64,
+}
+
+/// Bidirectional source map from a `.btempl` source file to a generated `*_templ.blood` file.
+@derive(std.Eq, std.Show, std.Json)
+pub struct SourceMap {
+    pub source_path: str,
+    pub target_path: str,
+    pub mappings: Vec<Mapping>,
+}
+
+/// Creates a new empty `SourceMap` linking `source_path` and `target_path`.
+pub fn SourceMap.new(source_path: str, target_path: str) -> SourceMap {
+    SourceMap {
+        source_path: source_path.clone(),
+        target_path: target_path.clone(),
+        mappings: [],
+    }
+}
+
+/// Appends a bidirectional mapping span to `sm`.
+pub fn SourceMap.add(
+    mut sm: SourceMap,
+    src_line: u64,
+    src_col: u64,
+    gen_line: u64,
+    gen_col: u64,
+    length: u64,
+) {
+    sm.mappings.push(Mapping {
+        src_line,
+        src_col,
+        gen_line,
+        gen_col,
+        length,
+    })
+}
+
+/// Translates a 1-indexed `(line, col)` in the `.btempl` source file to the corresponding
+/// 1-indexed `(line, col)` in the generated `*_templ.blood` file.
+///
+/// If `(line, col)` falls inside a mapping `[src_col, src_col + length]`, translates with exact
+/// column delta `gen_col + (col - src_col)`. Otherwise falls back to the nearest preceding
+/// mapping on the same `src_line` (preserving delta). Returns `.None` if no mapping precedes
+/// or contains `(line, col)` on that line.
+pub fn SourceMap.src_to_gen(sm: SourceMap, line: u64, col: u64) -> Option<btempl_cli.ast.Position> {
+    let best_exact: Option<Mapping> = .None
+    let best_preceding: Option<Mapping> = .None
+
+    for m in sm.mappings {
+        if m.src_line != line {
+            continue
+        }
+        if col < m.src_col {
+            continue
+        }
+        let delta = col - m.src_col
+        if delta <= m.length {
+            let take = match best_exact {
+                .None => true,
+                .Some(prev) => m.src_col >= prev.src_col,
+            }
+            if take {
+                best_exact = .Some(m)
+            }
+        } else {
+            let take = match best_preceding {
+                .None => true,
+                .Some(prev) => m.src_col >= prev.src_col,
+            }
+            if take {
+                best_preceding = .Some(m)
+            }
+        }
+    }
+
+    let chosen = if best_exact.is_some() { best_exact } else { best_preceding }
+
+    match chosen {
+        .Some(m) => .Some(btempl_cli.ast.Position {
+            offset: 0,
+            line: m.gen_line,
+            col: m.gen_col + (col - m.src_col),
+        }),
+        .None => .None,
+    }
+}
+
+/// Translates a 1-indexed `(line, col)` in the generated `*_templ.blood` file back to the
+/// corresponding 1-indexed `(line, col)` in the `.btempl` source file.
+///
+/// If `(line, col)` falls inside a mapping `[gen_col, gen_col + length]`, translates with exact
+/// column delta `src_col + (col - gen_col)`. Otherwise falls back to the nearest preceding
+/// mapping on the same `gen_line` (preserving delta). Returns `.None` if no mapping precedes
+/// or contains `(line, col)` on that line.
+pub fn SourceMap.gen_to_src(sm: SourceMap, line: u64, col: u64) -> Option<btempl_cli.ast.Position> {
+    let best_exact: Option<Mapping> = .None
+    let best_preceding: Option<Mapping> = .None
+
+    for m in sm.mappings {
+        if m.gen_line != line {
+            continue
+        }
+        if col < m.gen_col {
+            continue
+        }
+        let delta = col - m.gen_col
+        if delta <= m.length {
+            let take = match best_exact {
+                .None => true,
+                .Some(prev) => m.gen_col >= prev.gen_col,
+            }
+            if take {
+                best_exact = .Some(m)
+            }
+        } else {
+            let take = match best_preceding {
+                .None => true,
+                .Some(prev) => m.gen_col >= prev.gen_col,
+            }
+            if take {
+                best_preceding = .Some(m)
+            }
+        }
+    }
+
+    let chosen = if best_exact.is_some() { best_exact } else { best_preceding }
+
+    match chosen {
+        .Some(m) => .Some(btempl_cli.ast.Position {
+            offset: 0,
+            line: m.src_line,
+            col: m.src_col + (col - m.gen_col),
+        }),
+        .None => .None,
+    }
+}
+
+/// Serializes `sm` to a JSON string.
+pub fn SourceMap.to_json(sm: SourceMap) -> str {
+    std.json.encode(sm)
+}
+
+/// Deserializes a `SourceMap` from a JSON string.
+pub fn SourceMap.from_json(raw: str) -> SourceMap fails { std.json.Bad } {
+    std.json.decode<SourceMap>(raw)?
+}
