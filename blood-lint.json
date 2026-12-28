@@ -1,0 +1,3 @@
+{
+  "allow": ["unused_fails", "swappable_str_params", "unwired_export"]
+}

@@ -338,51 +338,16 @@ priv fn format_element(
         return
     }
 
-    // Count non-whitespace-only children to determine inline vs block layout.
-    let non_ws_count: u64 = 0
-    let only_idx: u64 = 0
-    for i in 0..children.len() {
-        if !is_ws_only_text(children[i]) {
-            non_ws_count += 1
-            only_idx = i
-        }
-    }
-
-    if non_ws_count == 0 {
-        push_indent(mut out, indent)
-        out.push_str(open_tag)
-        out.push_str(close_tag)
-        out.push_byte('\n')
-        return
-    }
-
-    if non_ws_count == 1 {
-        match children[only_idx] {
-            .Text { value, .. } => {
-                let t = value.trim()
-                if !t.contains("\n") && open_tag.len() + t.len() + close_tag.len() <= 60 {
-                    push_indent(mut out, indent)
-                    out.push_str(open_tag)
-                    out.push_str(t)
-                    out.push_str(close_tag)
-                    out.push_byte('\n')
-                    return
-                }
+    if !open_tag.contains("\n") && !open_tag.contains("\r") {
+        if try_format_inline_children(children) is .Some(inner) {
+            if inner.is_empty() || open_tag.len() + inner.len() + close_tag.len() <= 120 {
+                push_indent(mut out, indent)
+                out.push_str(open_tag)
+                out.push_str(inner)
+                out.push_str(close_tag)
+                out.push_byte('\n')
+                return
             }
-            .Expr { code, .. } => {
-                let c = code.trim()
-                if !c.contains("\n") && open_tag.len() + c.len() + 4 + close_tag.len() <= 60 {
-                    push_indent(mut out, indent)
-                    out.push_str(open_tag)
-                    out.push_str("{ ")
-                    out.push_str(c)
-                    out.push_str(" }")
-                    out.push_str(close_tag)
-                    out.push_byte('\n')
-                    return
-                }
-            }
-            _ => {}
         }
     }
 
@@ -393,6 +358,96 @@ priv fn format_element(
     push_indent(mut out, indent)
     out.push_str(close_tag)
     out.push_byte('\n')
+}
+
+priv fn is_inline_tag(tag: str) -> bool {
+    let lower = btempl_cli.ast.ascii_lower(tag)
+    match lower {
+        "a" | "abbr" | "b" | "bdi" | "bdo" | "cite" | "code" | "data" | "del" | "dfn"
+        | "em" | "i" | "ins" | "kbd" | "mark" | "q" | "rp" | "rt" | "ruby" | "s"
+        | "samp" | "small" | "span" | "strong" | "sub" | "sup" | "time" | "u" | "var" => true,
+        _ => false,
+    }
+}
+
+priv fn try_format_inline_children(children: Vec<btempl_cli.ast.BodyNode>) -> Option<str> {
+    let first: u64 = 0
+    while first < children.len() && is_ws_only_text(children[first]) {
+        first += 1
+    }
+    if first >= children.len() {
+        return .Some("")
+    }
+    let last = children.len() - 1
+    while last > first && is_ws_only_text(children[last]) {
+        last -= 1
+    }
+
+    let buf = std.bytes.Bytes.new()
+    for i in first..=last {
+        match children[i] {
+            .Text { value, .. } => {
+                let start: u64 = 0
+                let end = value.len()
+                if i == first {
+                    while start < end && is_ascii_ws(value.byte(start)) {
+                        start += 1
+                    }
+                }
+                if i == last {
+                    while end > start && is_ascii_ws(value.byte(end - 1)) {
+                        end -= 1
+                    }
+                }
+                let slice = value[start..end]
+                if slice.contains("\n") || slice.contains("\r") {
+                    return .None
+                }
+                buf.push_str(slice)
+            }
+            .Expr { code, .. } => {
+                let c = code.trim()
+                if c.contains("\n") || c.contains("\r") {
+                    return .None
+                }
+                buf.push_str("{ ")
+                buf.push_str(c)
+                buf.push_str(" }")
+            }
+            .RawExpr { code, .. } => {
+                let c = code.trim()
+                if c.contains("\n") || c.contains("\r") {
+                    return .None
+                }
+                buf.push_str("@raw(")
+                buf.push_str(c)
+                buf.push_byte(')')
+            }
+            .Element { tag, attrs, children: sub_children, self_closing, is_void, .. } => {
+                if !is_inline_tag(tag) || self_closing || is_void || btempl_cli.ast.is_raw_text_element(tag) {
+                    return .None
+                }
+                let sub_attrs = format_attrs(attrs)
+                if sub_attrs.contains("\n") || sub_attrs.contains("\r") {
+                    return .None
+                }
+                let .Some(sub_inner) = try_format_inline_children(sub_children) else {
+                    return .None
+                }
+                buf.push_byte('<')
+                buf.push_str(tag)
+                buf.push_str(sub_attrs)
+                buf.push_byte('>')
+                buf.push_str(sub_inner)
+                buf.push_str("</")
+                buf.push_str(tag)
+                buf.push_byte('>')
+            }
+            _ => return .None,
+        }
+    }
+
+    .Some(std.bytes.Bytes.into_str(move buf) ?? "")
 }
 
 priv fn format_raw_text_element(
@@ -519,6 +574,10 @@ priv fn push_indent(mut out: std.bytes.Bytes, level: u64) {
     for _ in 0..level {
         out.push_str("    ")
     }
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
 priv fn trim_trailing_ws(line: str) -> str {

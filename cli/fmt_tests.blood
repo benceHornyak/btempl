@@ -35,7 +35,7 @@ test "fmt: top-level blood and templ signature normalization" {
 // ============================================================================
 
 test "fmt: inline vs block elements, void tags, and self-closing elements" {
-    let messy = "templ Layout(title: str) {\n<html><head><meta   charset=\"utf-8\"   /><link rel=\"stylesheet\" href=\"/app.css\"/></head><body><p>Hello</p><div class=\"empty\"></div><svg   class=\"icon\"  /><p class=\"very-long-paragraph-class-name-that-exceeds-sixty-chars\">Hello world</p></body></html>\n}\n"
+    let messy = "templ Layout(title: str) {\n<html><head><meta   charset=\"utf-8\"   /><link rel=\"stylesheet\" href=\"/app.css\"/></head><body><p>Hello</p><div class=\"empty\"></div><svg   class=\"icon\"  /><p class=\"very-long-paragraph-class-name-that-exceeds-the-inline-character-limit-and-wraps-onto-multiple-lines\">Hello world</p></body></html>\n}\n"
 
     let expected = "templ Layout(title: str) {\n"
         .concat("    <html>\n")
@@ -47,7 +47,7 @@ test "fmt: inline vs block elements, void tags, and self-closing elements" {
         .concat("            <p>Hello</p>\n")
         .concat("            <div class=\"empty\"></div>\n")
         .concat("            <svg class=\"icon\" />\n")
-        .concat("            <p class=\"very-long-paragraph-class-name-that-exceeds-sixty-chars\">\n")
+        .concat("            <p class=\"very-long-paragraph-class-name-that-exceeds-the-inline-character-limit-and-wraps-onto-multiple-lines\">\n")
         .concat("                Hello world\n")
         .concat("            </p>\n")
         .concat("        </body>\n")
@@ -202,4 +202,24 @@ test "fmt: propagates ParseError on malformed input" {
         }
     }
     assert saw_unclosed
+}
+
+// ============================================================================
+// 9. Mixed inline Text + Expr + RawExpr + inline elements preserving exact spaces
+// ============================================================================
+
+test "fmt: inline mixed text, expressions, raw expr, and inline elements" {
+    let messy = "templ Feed(id: str, author: str, message: str, timestamp: str, email: str, badge: str) {\n<p class=\"success\">Thanks for subscribing, {email}!</p>\n<li id={id} class=\"feed-item\"><strong>{author}</strong>: {message} <time>{timestamp}</time></li>\n<p>Status: @raw( badge ) by <a href=\"/u/{author}\">{author}</a></p>\n<header>\n<h1>{author}</h1>\n<time class=\"clock\">{timestamp}</time>\n</header>\n}\n"
+
+    let expected = "templ Feed(id: str, author: str, message: str, timestamp: str, email: str, badge: str) {\n"
+        .concat("    <p class=\"success\">Thanks for subscribing, { email }!</p>\n")
+        .concat("    <li id={ id } class=\"feed-item\"><strong>{ author }</strong>: { message } <time>{ timestamp }</time></li>\n")
+        .concat("    <p>Status: @raw(badge) by <a href=\"/u/{ author }\">{ author }</a></p>\n")
+        .concat("    <header>\n")
+        .concat("        <h1>{ author }</h1>\n")
+        .concat("        <time class=\"clock\">{ timestamp }</time>\n")
+        .concat("    </header>\n")
+        .concat("}\n")
+
+    assert_idempotent("views/feed.btempl", messy, expected)?
 }

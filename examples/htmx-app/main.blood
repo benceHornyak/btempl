@@ -135,10 +135,19 @@ priv fn serve_http(port: u16) needs { std.sys.Net, std.sys.Stdio, web.Csrf, std.
         defer std.sys.Net.close_quiet(move conn)
         let req_buf = std.bytes.Bytes.with_capacity(4096)
         let _ = std.sys.Net.recv_upto(conn, mut req_buf, 65536)?
-        let raw = req_buf.to_str() catch {
-            std.Malformed { .. } => ""
+        let resp = try {
+            let raw = req_buf.to_str()?
+            handle_raw_http(raw)?
+        } catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("htmx-app error: malformed UTF-8 request")
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
+            }
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("htmx-app error (${kind}): ${path}")
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
+            }
         }
-        let resp = handle_raw_http(raw)?
         std.sys.Net.send(conn, std.bytes.of_str(resp))?
     }
 }
