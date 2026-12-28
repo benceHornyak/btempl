@@ -1,0 +1,64 @@
+namespace htmx_app
+
+test "GET / renders full layout with fixed CSRF, fixed clock, HTMX form, SSE feed, and initial items" {
+    provide { web.Csrf.Fixed, std.sys.Clock.Fixed } {
+        let resp = handle_http_request("GET", "/", "")?
+        assert resp.starts_with("HTTP/1.1 200 OK\r\n")
+        assert resp.contains("Content-Type: text/html; charset=utf-8\r\n")
+        assert resp.contains("<!DOCTYPE html>")
+        assert resp.contains("<title>btempl HTMX Demo</title>")
+        assert resp.contains("<meta name=\"csrf-token\" content=\"csrf-demo-token-2026\">")
+        assert resp.contains("<time class=\"server-clock\">0</time>")
+        assert resp.contains("hx-post=\"/validate\"")
+        assert resp.contains("hx-target=\"#signup-form\"")
+        assert resp.contains("hx-swap=\"outerHTML\"")
+        assert resp.contains("<input type=\"hidden\" name=\"csrf\" value=\"csrf-demo-token-2026\">")
+        assert resp.contains("hx-ext=\"sse\"")
+        assert resp.contains("sse-connect=\"/events\"")
+        assert resp.contains("sse-swap=\"message\"")
+        assert resp.contains("<li class=\"feed-item\">Welcome to btempl!</li>")
+        assert resp.contains("<li class=\"feed-item\">Zero-GC HTML streaming in Blood</li>")
+    }
+}
+
+test "POST /validate with invalid email returns HTMX partial with error and XSS-escaped input" {
+    provide { web.Csrf.Fixed, std.sys.Clock.Fixed } {
+        let resp = handle_http_request("POST", "/validate", "email=%3Cscript%3Ealert(1)%3C%2Fscript%3E")?
+        assert resp.starts_with("HTTP/1.1 200 OK\r\n")
+        assert resp.contains("Content-Type: text/html; charset=utf-8\r\n")
+        assert !resp.contains("<!DOCTYPE html>")
+        assert resp.contains("<form id=\"signup-form\"")
+        assert resp.contains("<input type=\"hidden\" name=\"csrf\" value=\"csrf-demo-token-2026\">")
+        assert resp.contains("value=\"&lt;script&gt;alert(1)&lt;/script&gt;\"")
+        assert !resp.contains("<script>alert(1)</script>")
+        assert resp.contains("<p class=\"error\">Please enter a valid email address containing &#39;@&#39;.</p>")
+    }
+}
+
+test "POST /validate with valid email returns HTMX partial with success banner" {
+    provide { web.Csrf.Fixed, std.sys.Clock.Fixed } {
+        let resp = handle_http_request("POST", "/validate", "email=alice%40example.com")?
+        assert resp.starts_with("HTTP/1.1 200 OK\r\n")
+        assert resp.contains("Content-Type: text/html; charset=utf-8\r\n")
+        assert resp.contains("value=\"alice@example.com\"")
+        assert resp.contains("<p class=\"success\">Thanks for subscribing, alice@example.com!</p>")
+        assert !resp.contains("<p class=\"error\">")
+    }
+}
+
+test "GET /events returns valid text/event-stream SSE frame with rendered FeedItem" {
+    provide { web.Csrf.Fixed, std.sys.Clock.Fixed } {
+        let resp = handle_http_request("GET", "/events", "")?
+        assert resp.starts_with("HTTP/1.1 200 OK\r\n")
+        assert resp.contains("Content-Type: text/event-stream\r\n")
+        assert resp.contains("event: message\n")
+        assert resp.contains("data: <li id=\"evt-1\" class=\"feed-item\"><strong>System</strong>: Live SSE stream connected <time>0</time></li>\n\n")
+    }
+}
+
+test "unknown route returns 404 Not Found" {
+    provide { web.Csrf.Fixed, std.sys.Clock.Fixed } {
+        let resp = handle_http_request("GET", "/missing", "")?
+        assert resp.starts_with("HTTP/1.1 404 Not Found\r\n")
+    }
+}

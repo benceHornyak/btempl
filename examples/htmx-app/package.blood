@@ -1,0 +1,10 @@
+Package {
+    name: "htmx_app"
+    src: "."
+    entry: "htmx_app.main"
+    deps: [
+        Dep { name: "btempl" }
+    ]
+    caps: [.Net, .Stdio, .Clock]
+    test_caps: [.Net, .Stdio, .Clock]
+}

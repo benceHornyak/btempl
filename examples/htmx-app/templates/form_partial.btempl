@@ -1,0 +1,15 @@
+namespace htmx_app
+
+pub templ FormPartial(email: str, error_msg: Option<str>, submitted: bool) needs { web.Csrf } {
+    <form id="signup-form" hx-post="/validate" hx-target="#signup-form" hx-swap="outerHTML">
+        <input type="hidden" name="csrf" value={ web.Csrf.token() }>
+        <label for="email">Email</label>
+        <input id="email" type="email" name="email" value={ email } placeholder="you@example.com">
+        if error_msg is .Some(msg) {
+            <p class="error">{ msg }</p>
+        } else if submitted {
+            <p class="success">Thanks for subscribing, { email }!</p>
+        }
+        <button type="submit">Subscribe</button>
+    </form>
+}

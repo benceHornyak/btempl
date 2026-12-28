@@ -1,0 +1,32 @@
+namespace web
+
+/// CSRF token service for protecting HTMX forms and page metadata.
+pub service Csrf {
+    fn token() -> str
+}
+
+/// Deterministic CSRF layer for unit and snapshot tests.
+pub layer Csrf.Fixed: Csrf {
+    fn token() -> str {
+        "csrf-demo-token-2026"
+    }
+}
+
+/// Live session CSRF layer for the running demo server.
+pub layer Csrf.Live: Csrf {
+    fn token() -> str {
+        "csrf-live-session-token"
+    }
+}
+
+/// Validates an email address. Returns `.Some(error_message)` if invalid, or `.None` if valid.
+pub fn validate_email(email: str) -> Option<str> {
+    let trimmed = email.trim()
+    if trimmed.is_empty() {
+        .Some("Email address is required.")
+    } else if !trimmed.contains("@") {
+        .Some("Please enter a valid email address containing '@'.")
+    } else {
+        .None
+    }
+}

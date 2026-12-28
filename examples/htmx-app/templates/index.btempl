@@ -1,0 +1,18 @@
+namespace htmx_app
+
+pub templ IndexPage(title: str, items: Vec<str>) needs { web.Csrf, std.sys.Clock } {
+    @Layout(title) {
+        <section class="signup">
+            <h2>Newsletter Signup</h2>
+            @FormPartial("", .None, false)
+        </section>
+        <section class="feed" hx-ext="sse" sse-connect="/events" sse-swap="message" hx-swap="afterbegin">
+            <h2>Live Feed</h2>
+            <ul id="live-feed">
+                for item in items {
+                    <li class="feed-item">{ item }</li>
+                }
+            </ul>
+        </section>
+    }
+}

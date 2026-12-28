@@ -1,0 +1,5 @@
+namespace htmx_app
+
+pub templ FeedItem(id: str, author: str, message: str, timestamp: str) {
+    <li id={ id } class="feed-item"><strong>{ author }</strong>: { message } <time>{ timestamp }</time></li>
+}

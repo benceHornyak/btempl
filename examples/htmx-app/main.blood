@@ -1,0 +1,158 @@
+namespace htmx_app
+
+/// Parses a hex digit character into its numeric value (0..15).
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+/// Decodes a `application/x-www-form-urlencoded` value (`+` -> space, `%XX` -> byte).
+priv fn url_decode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else if b == '%' && i + 2 < n {
+            if hex_val(s.byte(i + 1)) is .Some(hi) {
+                if hex_val(s.byte(i + 2)) is .Some(lo) {
+                    out.push_byte(hi * 16 + lo)
+                    i += 3
+                } else {
+                    out.push_byte(b)
+                    i += 1
+                }
+            } else {
+                out.push_byte(b)
+                i += 1
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? s.clone()
+}
+
+/// Extracts a named field from an `application/x-www-form-urlencoded` body (e.g. `email=a%40b.com`).
+priv fn extract_form_field(body: str, key: str) -> str {
+    let prefix = "${key}="
+    let pairs = body.split("&")
+    for i in 0..pairs.len() {
+        let pair = pairs[i]
+        if pair.starts_with(prefix) {
+            let raw = pair[prefix.len()..pair.len()].clone()
+            return url_decode(raw)
+        }
+    }
+    ""
+}
+
+priv fn http_response(status: str, content_type: str, body: str) -> str {
+    "HTTP/1.1 ${status}\r\nContent-Type: ${content_type}\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+}
+
+/// Dispatches an HTTP request to the corresponding btempl template and returns a complete HTTP/1.1 response.
+pub fn handle_http_request(method: str, path: str, body: str) -> str needs { web.Csrf, std.sys.Clock } fails { std.sys.IoError } {
+    if method == "GET" && path == "/" {
+        let items: Vec<str> = [
+            "Welcome to btempl!",
+            "Zero-GC HTML streaming in Blood",
+        ]
+        let w = btempl.Writer.with_capacity(1024)
+        IndexPage(mut w, "btempl HTMX Demo", items)?
+        let html = btempl.Writer.into_str(move w)
+        http_response("200 OK", "text/html; charset=utf-8", html)
+    } else if method == "POST" && path == "/validate" {
+        let email = extract_form_field(body, "email")
+        let err = web.validate_email(email)
+        let submitted = err.is_none()
+        let w = btempl.Writer.with_capacity(512)
+        FormPartial(mut w, email, err, submitted)?
+        let html = btempl.Writer.into_str(move w)
+        http_response("200 OK", "text/html; charset=utf-8", html)
+    } else if method == "GET" && path == "/events" {
+        let ts = std.text.show(std.sys.Clock.now())
+        let w = btempl.Writer.with_capacity(256)
+        FeedItem(mut w, "evt-1", "System", "Live SSE stream connected", ts)?
+        let item_html = btempl.Writer.into_str(move w)
+        let sse_frame = "event: message\ndata: ${item_html}\n\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: ${sse_frame.len()}\r\nConnection: close\r\n\r\n${sse_frame}"
+    } else {
+        http_response("404 Not Found", "text/plain; charset=utf-8", "Not Found\n")
+    }
+}
+
+/// Parses a raw HTTP/1.1 request buffer into `(method, path, body)` and returns the HTTP response.
+priv fn handle_raw_http(raw: str) -> str needs { web.Csrf, std.sys.Clock } fails { std.sys.IoError } {
+    let sep: Option<u64> = try {
+        .Some(raw.find("\r\n\r\n")?)
+    } catch {
+        NotFound { .. } => .None
+    }
+    let header_block = if sep is .Some(idx) {
+        raw[0..idx].clone()
+    } else {
+        raw.clone()
+    }
+    let body = if sep is .Some(idx) {
+        raw[idx + 4..raw.len()].clone()
+    } else {
+        ""
+    }
+    let lines = header_block.lines()
+    if lines.is_empty() {
+        return http_response("400 Bad Request", "text/plain; charset=utf-8", "Bad Request\n")
+    }
+    let parts = lines[0].trim().split(" ")
+    if parts.len() < 2 {
+        return http_response("400 Bad Request", "text/plain; charset=utf-8", "Bad Request\n")
+    }
+    handle_http_request(parts[0], parts[1], body)?
+}
+
+priv fn serve_http(port: u16) needs { std.sys.Net, std.sys.Stdio, web.Csrf, std.sys.Clock } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.V4 {
+        ip: std.sys.Ipv4Addr.LOCALHOST,
+        port,
+    }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.write_out(std.bytes.of_str("btempl HTMX demo listening on http://127.0.0.1:${port}\n"))?
+
+    while true {
+        let conn = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move conn)
+        let req_buf = std.bytes.Bytes.with_capacity(4096)
+        let _ = std.sys.Net.recv_upto(conn, mut req_buf, 65536)?
+        let raw = req_buf.to_str() catch {
+            std.Malformed { .. } => ""
+        }
+        let resp = handle_raw_http(raw)?
+        std.sys.Net.send(conn, std.bytes.of_str(resp))?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, web.Csrf.Live } {
+        try {
+            serve_http(8080)?
+            0
+        } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("htmx-app error (${kind}): ${path}")
+                1
+            }
+        }
+    }
+}
