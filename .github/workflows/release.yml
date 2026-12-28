@@ -1,0 +1,86 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-arm64
+            blood_archive: blood-0.0.23-macos-arm64.tar.gz
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            blood_archive: blood-0.0.23-linux-x86_64.tar.gz
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blood v0.0.23
+        run: |
+          set -eu
+          base="https://github.com/anomalyco/blood/releases/download/v0.0.23"
+          tmp="$(mktemp -d)"
+          curl -fsSL "$base/${{ matrix.blood_archive }}" -o "$tmp/${{ matrix.blood_archive }}"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+          (
+            cd "$tmp"
+            grep "  ${{ matrix.blood_archive }}\$" SHA256SUMS.txt > archive.sha256
+            if command -v sha256sum >/dev/null; then sha256sum -c archive.sha256
+            else shasum -a 256 -c archive.sha256; fi
+          )
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$tmp/${{ matrix.blood_archive }}" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Verify & build release binary
+        run: |
+          set -eu
+          blood check
+          blood test
+          blood lint
+          mkdir -p dist
+          blood build btempl_cli.main -o dist/btempl
+          dist/btempl version
+          tar -czf "dist/btempl-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" -C dist btempl
+
+      - name: Upload archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: btempl-${{ matrix.target }}
+          path: dist/btempl-*.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum btempl-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/btempl-*.tar.gz
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

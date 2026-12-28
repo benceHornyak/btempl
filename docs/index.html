@@ -35,7 +35,7 @@
         <p class="lead">Zero-GC HTML templating in pure <a href="https://blood-lang.org/">Blood</a>.</p>
         <p>Write HTML with typed expressions. Compile it ahead of time into native Blood functions.</p>
         <div class="build">
-          <pre><code>blood build btempl_cli.main -o ./btempl</code></pre>
+          <pre><code>curl -fsSL https://raw.githubusercontent.com/benceHornyak/btempl/main/install.sh | sh</code></pre>
         </div>
         <a class="start" href="#quickstart">Quickstart <span>↓</span></a>
       </div>
@@ -98,14 +98,16 @@
       <article>
         <section id="quickstart">
           <h2>Quickstart</h2>
-          <p>Start with <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.23">Blood 0.0.23</a> on your PATH. Build the compiler from the repository root and generate the templates for the bundled HTMX app.</p>
+          <p>Install <code>btempl</code> in one line (downloads a verified release binary or builds automatically with <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.23">Blood 0.0.23</a>):</p>
+          <pre><code>curl -fsSL https://raw.githubusercontent.com/benceHornyak/btempl/main/install.sh | sh
+btempl version
+btempl generate .</code></pre>
+          <p>Prefer building from a local checkout? Clone and compile directly:</p>
           <pre><code>git clone https://github.com/benceHornyak/btempl.git
 cd btempl
 blood build btempl_cli.main -o ./btempl
-./btempl version
 ./btempl generate examples/htmx-app/templates
-blood check
-blood test</code></pre>
+blood check &amp;&amp; blood test</code></pre>
           <h3>Render a component</h3>
           <p>In <code>examples/htmx-app/templates/</code>, save this as <code>greeting.btempl</code>. The namespace puts the generated function in the same package as the demo.</p>
           <pre><code>namespace htmx_app
