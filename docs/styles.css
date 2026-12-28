@@ -172,6 +172,7 @@ h1 small { font: 400 .17em/1 var(--head); color: var(--red); margin-top: .55em; 
 #explorer { padding-top: 40px; margin-bottom: 98px }
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: clamp(22px, 3vw, 44px);
   color: var(--quiet);
   font-size: 14px;
@@ -191,7 +192,7 @@ h1 small { font: 400 .17em/1 var(--head); color: var(--red); margin-top: .55em; 
   border: 1px solid var(--line);
   background: #0d0d0d;
 }
-.pane { min-width: 0 }
+.pane { display: grid; grid-template-rows: auto 1fr; min-width: 0; grid-template-columns: minmax(0, 1fr) }
 .pane + .pane { border-left: 1px solid var(--line) }
 .file {
   display: flex;
@@ -215,13 +216,53 @@ h1 small { font: 400 .17em/1 var(--head); color: var(--red); margin-top: .55em; 
   text-align: center;
   font-size: 16px;
 }
+.pane:first-child .file { padding-right: 17px }
 .pane + .pane .file { padding-left: 34px }
-.pane pre {
+.editor { position: relative; min-width: 0 }
+.pane pre, #source {
   padding: 24px;
-  font-size: clamp(12px, 1.02vw, 14px);
+  font: clamp(12px, 1.02vw, 14px)/1.65 var(--mono);
+  font-variant-ligatures: none;
   min-height: 212px;
+  max-height: 480px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  tab-size: 4;
+  scrollbar-color: #514d49 transparent;
+}
+.pane code { font: inherit; font-variant-ligatures: none }
+.editor pre { height: 100%; pointer-events: none; scrollbar-color: transparent transparent }
+.editor code::after { content: "\200b" }
+#source {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: none;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--ink);
+}
+#source:focus { outline: 1px solid var(--red); outline-offset: -1px }
+#source::selection { color: white; background: #ad1029 }
+#edit { color: var(--red); margin-left: auto; padding: 8px; font-size: 12px; white-space: nowrap }
+#edit:hover { color: var(--ink) }
+.feedback { display: flex; justify-content: space-between; gap: 12px 24px; align-items: flex-start; margin-top: 14px }
+#pair .note { margin: 0 }
+#stats {
+  flex: none;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--body);
+}
+#stats::before { content: "● "; color: var(--red) }
+.error { color: #ff7988 }
+@media (forced-colors: active) {
+  .editor pre { visibility: hidden }
+  #source { color: CanvasText; caret-color: CanvasText }
 }
 .key { color: #ff586b }
 .tag { color: #ff979d }
@@ -302,7 +343,7 @@ footer a:last-child { margin-left: auto }
   .metrics a + a { padding-left: 22px }
   .bar, #main-nav { gap: 25px }
   .github { padding-left: 22px }
-  .tabs { gap: 22px }
+  .tabs { gap: 18px }
   .reference { column-gap: 4% }
 }
 @media (max-width: 880px) {
@@ -335,13 +376,18 @@ footer a:last-child { margin-left: auto }
   .metrics a { gap: 9px; align-items: flex-start }
   .metrics strong { font-size: 23px }
   .metrics a + a { padding-left: 12px }
-  .tabs { flex-wrap: wrap; gap: 0 20px; font-size: 13px }
-  .pane pre { padding: 18px 14px }
+  .tabs { gap: 0 20px; font-size: 13px }
+  .file { font-size: 12px; padding-left: 14px }
+  .pane pre, #source { padding: 18px 14px }
   .reference { display: block; padding-block: 32px 64px }
   aside nav { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; margin-bottom: 42px }
   aside h2 { width: 100%; margin: 0 }
   aside a { padding: 3px 0; border: 0 }
   #explorer { margin-bottom: 52px }
+}
+@media (max-width: 840px) {
+  #explorer .tabs { display: grid; grid-template-columns: repeat(3, 1fr); justify-items: start; gap: 0 12px }
+  #explorer .tabs button { padding: 10px 0 }
 }
 @media (max-width: 720px) {
   .wrap { width: 90% }
@@ -362,9 +408,13 @@ footer a:last-child { margin-left: auto }
   .tabs button { padding: 10px 0 }
   .panes { grid-template-columns: 100% }
   .pane + .pane { border-left: none; border-top: 1px solid var(--line) }
-  .file, .pane + .pane .file { padding-left: 14px }
+  .pane + .pane .file { padding-left: 14px }
+  .pane:first-child .file { padding-right: 6px }
   .pane + .pane .file::after { display: none }
-  .pane pre { min-height: 0; font-size: clamp(11.5px, 3.1vw, 14px) }
+  .pane pre, #source { min-height: 0; max-height: 360px; font-size: clamp(11.5px, 3.1vw, 14px) }
+  .editor pre { min-height: 128px }
+  .feedback { flex-direction: column-reverse }
+  #stats { font-size: clamp(10px, 3vw, 12px) }
   .block pre { font-size: 12px; padding: 14px 10px }
   .block .copy { top: 3px; right: 0 }
   article section + section { margin-top: 48px; padding-top: 32px }
@@ -372,6 +422,9 @@ footer a:last-child { margin-left: auto }
   .legend { gap: 8px 16px }
   #units { font-size: clamp(11px, 2.9vw, 13px); justify-content: space-between; gap: 0 }
   footer { font-size: 11px; gap: 10px }
+}
+@media (max-width: 510px) {
+  #explorer .tabs { grid-template-columns: 1fr 1fr; font-size: clamp(12px, 3.5vw, 13px) }
 }
 @media (max-width: 380px) {
   .github span { display: none }
