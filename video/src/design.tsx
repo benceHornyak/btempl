@@ -95,7 +95,7 @@ export function Header({ number, title }: { number: string; title: string }) {
         <b style={{ textTransform: "none", fontSize: 32, letterSpacing: 0 }}>
           btempl
         </b>
-        <span style={{ color: dim }}>v1.0</span>
+        <span style={{ color: dim }}>v0.1.0</span>
         <span style={{ marginLeft: "auto", color: red }}>{number}</span>
         <span style={{ color: dim }}>/</span>
         {title}

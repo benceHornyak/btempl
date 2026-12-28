@@ -1,4 +1,4 @@
-# btempl v1.0
+# btempl v0.1.0
 
 A 29.5-second launch film in 885 frames at 30 fps. The 1920 × 1080 master uses H.264 and AAC. A halftone Blood drop with a cutout closing tag anchors both ends of the film. Crimson wipes carry the eye between sections. Short mechanical clicks, impacts and sweeps follow the edits.
 

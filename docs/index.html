@@ -4,8 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0a0a0a">
-  <title>btempl v1.0 — Zero-GC HTML templating in pure Blood</title>
+  <title>btempl v0.1.0 — Zero-GC HTML templating in pure Blood</title>
   <meta name="description" content="Compile .btempl templates to type-checked Blood functions. Explore generated code, configure your workspace, and compare rendering benchmarks with Go a-h/templ.">
+  <meta property="og:title" content="btempl v0.1.0 — Zero-GC HTML templating in pure Blood">
+  <meta property="og:description" content="4.97×–7.48× faster than Go a-h/templ. 0 allocs/op. Pure Blood.">
+  <meta property="og:image" content="./social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="./social-preview.png">
   <link rel="icon" href="./mark.svg">
   <link rel="stylesheet" href="./styles.css">
   <script defer src="./app.js"></script>
@@ -31,7 +36,7 @@
   <main class="wrap">
     <div class="hero">
       <div class="intro">
-        <h1>btempl <small>v1.0</small></h1>
+        <h1>btempl <small>v0.1.0</small></h1>
         <p class="lead">Zero-GC HTML templating in pure <a href="https://blood-lang.org/">Blood</a>.</p>
         <p>Write HTML with typed expressions. Compile it ahead of time into native Blood functions.</p>
         <div class="build">
@@ -319,7 +324,7 @@ btempl fmt views --check</code></pre>
 }</code></pre>
           <p>Use <code>Card</code>, <code>Badge</code> and generic <code>DataList</code> as above. Build forms with <code>Button</code>, <code>Input</code> and <code>FormField</code>. Add feedback and navigation with <code>Alert</code>, <code>Toast</code>, <code>Dialog</code> and <code>Tabs</code>.</p>
           <h3>Help and version</h3>
-          <p>Use <code>version</code>, <code>--version</code> or <code>-V</code> to print <code>btempl 1.0.0</code>. Use <code>help</code>, <code>--help</code> or <code>-h</code> for usage.</p>
+          <p>Use <code>version</code>, <code>--version</code> or <code>-V</code> to print <code>btempl 0.1.0</code>. Use <code>help</code>, <code>--help</code> or <code>-h</code> for usage.</p>
           <p>The <a href="https://github.com/benceHornyak/btempl/blob/main/skills/btempl/SKILL.md">btempl agent skill ↗</a> collects syntax, commands and common mistakes for coding assistants.</p>
         </section>
 
@@ -332,7 +337,7 @@ btempl fmt views --check</code></pre>
             <button aria-pressed="false">Allocs/op</button>
             <button aria-pressed="false">Heap (B/op)</button>
           </div>
-          <div class="legend"><span>Blood · btempl v1.0</span><span>Go · a-h/templ v0.3.1118</span></div>
+          <div class="legend"><span>Blood · btempl v0.1.0</span><span>Go · a-h/templ v0.3.1118</span></div>
           <div id="chart" aria-live="polite"></div>
           <p class="note">Lower is better. Each pair uses its own scale.</p>
           <h3>All 13 benchmarks × 10 samples</h3>
@@ -368,7 +373,7 @@ blood bench --samples=10 btempl_cli</code></pre>
     </div>
   </main>
   <footer class="wrap">
-    <span>btempl v1.0.0</span>
+    <span>btempl v0.1.0</span>
     <a href="https://github.com/benceHornyak/btempl/blob/main/LICENSE">MIT License</a>
     <a href="#top">Back to top ↑</a>
   </footer>

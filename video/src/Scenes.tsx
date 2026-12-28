@@ -60,7 +60,7 @@ function Wordmark() {
           opacity: ramp(f, 12, 2),
         }}
       >
-        v1.0
+        v0.1.0
       </div>
     </div>
   );
@@ -193,7 +193,7 @@ export function Compile() {
         }}
       >
         <Rise at={67} style={{ ...display, fontSize: 123, color: red }}>
-          {(41.2 * ease(f, 67, 26)).toFixed(1)} µs
+          {(30.9 * ease(f, 67, 26)).toFixed(1)} µs
         </Rise>
         <Rise at={70} style={{ fontSize: 40, marginLeft: -69 }}>
           Full compile

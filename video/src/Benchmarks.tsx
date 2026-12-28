@@ -15,14 +15,14 @@ import {
 
 // Mean ns/render from BENCHMARKS.md. Use unrounded values to size the bars.
 const results = [
-  { name: "shadcn-templ", blood: 244.4, go: 1550.9, allocs: 53 },
-  { name: "todo-go-htmx (50)", blood: 3492, go: 13364.4, allocs: 555 },
-  { name: "a-h/templ Official", blood: 1039.8, go: 3567.4, allocs: 92 },
-  { name: "conduit-go-htmx (20)", blood: 6021, go: 19239.9, allocs: 564 },
+  { name: "conduit-go-htmx (20)", blood: 2572.2, go: 19239.9, allocs: 564 },
+  { name: "shadcn-templ", blood: 209.3, go: 1550.9, allocs: 53 },
+  { name: "todo-go-htmx (50)", blood: 1972.4, go: 13364.4, allocs: 555 },
+  { name: "a-h/templ Official", blood: 704.2, go: 3567.4, allocs: 92 },
 ];
 
-const format = (ns: number, first: boolean) =>
-  first
+const format = (ns: number, _first: boolean) =>
+  ns < 1000
     ? Math.round(ns).toLocaleString("en-US") + " ns"
     : (ns / 1000).toFixed(2) + " µs";
 

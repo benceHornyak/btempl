@@ -1,11 +1,12 @@
 {
   "name": "btempl-promo",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "remotion studio",
     "check": "tsc",
-    "render": "remotion render BtemplPromo out/btempl-promo.mp4 --crf=15 --muted"
+    "render": "remotion render BtemplPromo out/btempl-promo.mp4 --crf=15 --muted",
+    "social": "remotion still SocialPreview ../docs/social-preview.png"
   },
   "dependencies": {
     "@remotion/cli": "4.0.551",

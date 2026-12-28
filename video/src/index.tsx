@@ -3,11 +3,13 @@ import {
   Composition,
   registerRoot,
   Sequence,
+  Still,
   useCurrentFrame,
 } from "remotion";
 import { black, Grain, red, slide, white } from "./design";
 import { Compile, Hero, Safety, Tools } from "./Scenes";
 import { Benchmarks } from "./Benchmarks";
+import { SocialPreview } from "./SocialPreview";
 
 function Cuts() {
   const f = useCurrentFrame();
@@ -67,14 +69,22 @@ function Promo() {
 
 function Root() {
   return (
-    <Composition
-      id="BtemplPromo"
-      component={Promo}
-      width={1920}
-      height={1080}
-      durationInFrames={885}
-      fps={30}
-    />
+    <>
+      <Composition
+        id="BtemplPromo"
+        component={Promo}
+        width={1920}
+        height={1080}
+        durationInFrames={885}
+        fps={30}
+      />
+      <Still
+        id="SocialPreview"
+        component={SocialPreview}
+        width={1280}
+        height={640}
+      />
+    </>
   );
 }
 registerRoot(Root);
