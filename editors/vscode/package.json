@@ -1,0 +1,75 @@
+{
+  "name": "btempl-vscode",
+  "displayName": "btempl for Blood",
+  "description": "Syntax highlighting, LSP support, and document formatting for Blood templates (.btempl).",
+  "version": "1.0.0",
+  "publisher": "btempl",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters"
+  ],
+  "activationEvents": [
+    "onLanguage:btempl"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "btempl",
+        "aliases": [
+          "btempl",
+          "Blood Template"
+        ],
+        "extensions": [
+          ".btempl"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "btempl",
+        "scopeName": "source.btempl",
+        "path": "./syntaxes/btempl.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "btempl",
+      "properties": {
+        "btempl.path": {
+          "type": "string",
+          "default": "btempl",
+          "description": "Path to the btempl binary."
+        },
+        "btempl.bloodCmd": {
+          "type": "string",
+          "default": "blood",
+          "description": "Path to the blood binary passed to --blood-cmd."
+        },
+        "btempl.lsp.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the btempl language server."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

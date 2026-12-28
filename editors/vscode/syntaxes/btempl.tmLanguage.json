@@ -1,0 +1,471 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "btempl",
+  "scopeName": "source.btempl",
+  "fileTypes": [
+    "btempl"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#doctype"
+    },
+    {
+      "include": "#templ-declaration"
+    },
+    {
+      "include": "#raw-call"
+    },
+    {
+      "include": "#component-call"
+    },
+    {
+      "include": "#special-spreads"
+    },
+    {
+      "include": "#html-tag"
+    },
+    {
+      "include": "#interpolation"
+    },
+    {
+      "include": "#blood-clauses"
+    },
+    {
+      "include": "#blood-keywords"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.btempl",
+          "match": "///.*$"
+        },
+        {
+          "name": "comment.line.double-slash.btempl",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.html.btempl",
+          "begin": "<!--",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.begin.btempl"
+            }
+          },
+          "end": "-->",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.end.btempl"
+            }
+          }
+        }
+      ]
+    },
+    "doctype": {
+      "name": "meta.tag.sgml.doctype.btempl",
+      "begin": "(<!)(?i:DOCTYPE)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.btempl"
+        },
+        "0": {
+          "name": "entity.name.tag.doctype.btempl"
+        }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.tag.end.btempl"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#strings"
+        }
+      ]
+    },
+    "templ-declaration": {
+      "name": "meta.function.templ.btempl",
+      "match": "\\b(?:(pub|priv)\\s+)?(templ)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "storage.modifier.visibility.btempl"
+        },
+        "2": {
+          "name": "keyword.declaration.templ.btempl"
+        },
+        "3": {
+          "name": "entity.name.function.templ.btempl"
+        }
+      }
+    },
+    "blood-clauses": {
+      "patterns": [
+        {
+          "name": "keyword.control.effect.btempl",
+          "match": "\\b(needs|fails|provide)\\b"
+        }
+      ]
+    },
+    "blood-keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.btempl",
+          "match": "\\b(if|else|for|in|match|return|is)\\b"
+        },
+        {
+          "name": "keyword.declaration.btempl",
+          "match": "\\b(namespace|struct|enum|fn|let)\\b"
+        },
+        {
+          "name": "storage.modifier.btempl",
+          "match": "\\b(pub|priv|mut|move)\\b"
+        },
+        {
+          "name": "constant.language.boolean.btempl",
+          "match": "\\b(true|false)\\b"
+        }
+      ]
+    },
+    "raw-call": {
+      "name": "meta.function-call.raw.btempl",
+      "begin": "(@)(raw)\\s*(\\()",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.directive.btempl"
+        },
+        "2": {
+          "name": "support.function.raw.btempl"
+        },
+        "3": {
+          "name": "punctuation.section.parens.begin.btempl"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.parens.end.btempl"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#blood-expression"
+        }
+      ]
+    },
+    "component-call": {
+      "name": "meta.function-call.component.btempl",
+      "begin": "(@)((?:[A-Za-z_][A-Za-z0-9_]*\\.)*[A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.component.btempl"
+        },
+        "2": {
+          "name": "entity.name.function.component.btempl"
+        },
+        "3": {
+          "name": "punctuation.section.parens.begin.btempl"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.parens.end.btempl"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#blood-expression"
+        }
+      ]
+    },
+    "special-spreads": {
+      "patterns": [
+        {
+          "name": "meta.embedded.spread.children.btempl",
+          "match": "(\\{)\\s*(children\\.\\.\\.)\\s*(\\})",
+          "captures": {
+            "1": {
+              "name": "punctuation.section.interpolation.begin.btempl"
+            },
+            "2": {
+              "name": "variable.language.children.btempl"
+            },
+            "3": {
+              "name": "punctuation.section.interpolation.end.btempl"
+            }
+          }
+        },
+        {
+          "name": "meta.embedded.spread.attrs.btempl",
+          "match": "(\\{)\\s*(attrs\\.\\.\\.)\\s*(\\})",
+          "captures": {
+            "1": {
+              "name": "punctuation.section.interpolation.begin.btempl"
+            },
+            "2": {
+              "name": "variable.language.attrs.btempl"
+            },
+            "3": {
+              "name": "punctuation.section.interpolation.end.btempl"
+            }
+          }
+        }
+      ]
+    },
+    "html-tag": {
+      "patterns": [
+        {
+          "name": "meta.tag.closing.btempl",
+          "match": "(</)([A-Za-z][A-Za-z0-9:-]*)\\s*(>)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.tag.begin.btempl"
+            },
+            "2": {
+              "name": "entity.name.tag.btempl"
+            },
+            "3": {
+              "name": "punctuation.definition.tag.end.btempl"
+            }
+          }
+        },
+        {
+          "name": "meta.tag.opening.btempl",
+          "begin": "(<)([A-Za-z][A-Za-z0-9:-]*)(?=[\\s/>]|$)",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.tag.begin.btempl"
+            },
+            "2": {
+              "name": "entity.name.tag.btempl"
+            }
+          },
+          "end": "(/?>)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.tag.end.btempl"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#special-spreads"
+            },
+            {
+              "include": "#html-attributes"
+            },
+            {
+              "include": "#interpolation"
+            }
+          ]
+        }
+      ]
+    },
+    "html-attributes": {
+      "patterns": [
+        {
+          "name": "meta.attribute.conditional.btempl",
+          "match": "\\b([A-Za-z_:][A-Za-z0-9_.:-]*)(\\?=)",
+          "captures": {
+            "1": {
+              "name": "entity.other.attribute-name.conditional.btempl"
+            },
+            "2": {
+              "name": "keyword.operator.assignment.conditional.btempl"
+            }
+          }
+        },
+        {
+          "name": "meta.attribute.htmx.btempl",
+          "match": "\\b(hx-[A-Za-z0-9_.:-]+)(?:\\s*(=))?",
+          "captures": {
+            "1": {
+              "name": "entity.other.attribute-name.htmx.btempl"
+            },
+            "2": {
+              "name": "punctuation.separator.key-value.btempl"
+            }
+          }
+        },
+        {
+          "name": "meta.attribute.sse.btempl",
+          "match": "\\b(sse-[A-Za-z0-9_.:-]+)(?:\\s*(=))?",
+          "captures": {
+            "1": {
+              "name": "entity.other.attribute-name.sse.btempl"
+            },
+            "2": {
+              "name": "punctuation.separator.key-value.btempl"
+            }
+          }
+        },
+        {
+          "name": "meta.attribute.btempl",
+          "match": "\\b([A-Za-z_:][A-Za-z0-9_.:-]*)(?:\\s*(=))?",
+          "captures": {
+            "1": {
+              "name": "entity.other.attribute-name.btempl"
+            },
+            "2": {
+              "name": "punctuation.separator.key-value.btempl"
+            }
+          }
+        },
+        {
+          "include": "#strings"
+        }
+      ]
+    },
+    "interpolation": {
+      "name": "meta.embedded.expression.btempl",
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.begin.btempl"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.end.btempl"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#doctype"
+        },
+        {
+          "include": "#raw-call"
+        },
+        {
+          "include": "#component-call"
+        },
+        {
+          "include": "#special-spreads"
+        },
+        {
+          "include": "#html-tag"
+        },
+        {
+          "include": "#interpolation"
+        },
+        {
+          "include": "#blood-expression"
+        }
+      ]
+    },
+    "blood-expression": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#blood-clauses"
+        },
+        {
+          "include": "#blood-keywords"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "begin": "\\(",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.parens.begin.btempl"
+            }
+          },
+          "end": "\\)",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.parens.end.btempl"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#blood-expression"
+            }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.btempl",
+          "begin": "\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.btempl"
+            }
+          },
+          "end": "\"",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.btempl"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.btempl",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.btempl",
+          "begin": "'",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.btempl"
+            }
+          },
+          "end": "'",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.btempl"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.btempl",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.btempl",
+          "match": "\\b0[xX][0-9a-fA-F_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.btempl",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.btempl",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    }
+  }
+}
