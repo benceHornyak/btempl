@@ -1,0 +1,465 @@
+/// Benchmark suite for btempl Phase 5: lexer, parser, codegen, full compile pipeline,
+/// formatter, bidirectional source map lookups, and zero-GC HTML/URL escaping.
+namespace btempl_cli.bench
+
+priv const BENCH_PATH: str = "views/dashboard.btempl"
+
+/// Realistic multi-component `.btempl` fixture exercising:
+/// - Top-level Blood passthrough (namespace, structs, enum, helper fn)
+/// - Layout with `{ children... }`, `<style>`, `<script>`, and `@raw(...)`
+/// - Navigation bar with `for` loop, `if`/`else`, URL attributes, and mixed attributes
+/// - Data table with `for` loop, `if`/`else`, `match`, and dynamic expressions
+/// - HTMX form with `hx-*` attrs, boolean attr, conditional boolean attr, and `{ attrs... }` spread
+/// - Page composition via `@Layout(...) { @UserTable(...) @UserForm(...) }`
+priv fn bench_fixture() -> str {
+    let b = std.bytes.Bytes.with_capacity(4096)
+    b.push_str("namespace app.views\n\n")
+    b.push_str("pub struct NavLink {\n")
+    b.push_str("    pub label: str,\n")
+    b.push_str("    pub href: str,\n")
+    b.push_str("    pub variant: str,\n")
+    b.push_str("}\n\n")
+    b.push_str("pub enum Role {\n")
+    b.push_str("    Admin,\n")
+    b.push_str("    Editor,\n")
+    b.push_str("    Viewer,\n")
+    b.push_str("}\n\n")
+    b.push_str("pub struct UserRow {\n")
+    b.push_str("    pub id: str,\n")
+    b.push_str("    pub name: str,\n")
+    b.push_str("    pub email: str,\n")
+    b.push_str("    pub profile_url: str,\n")
+    b.push_str("    pub role: Role,\n")
+    b.push_str("    pub active: bool,\n")
+    b.push_str("}\n\n")
+    b.push_str("pub fn role_label(r: Role) -> str {\n")
+    b.push_str("    match r {\n")
+    b.push_str("        .Admin => \"Admin\"\n")
+    b.push_str("        .Editor => \"Editor\"\n")
+    b.push_str("        .Viewer => \"Viewer\"\n")
+    b.push_str("    }\n")
+    b.push_str("}\n\n")
+
+    // Layout component
+    b.push_str("pub templ Layout(title: str, active_path: str, links: Vec<NavLink>, banner_html: str) {\n")
+    b.push_str("    <!DOCTYPE html>\n")
+    b.push_str("    <html lang=\"en\">\n")
+    b.push_str("        <head>\n")
+    b.push_str("            <meta charset=\"utf-8\">\n")
+    b.push_str("            <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+    b.push_str("            <title>{ title } - Admin Console</title>\n")
+    b.push_str("            <link rel=\"stylesheet\" href=\"/static/app.css\">\n")
+    b.push_str("            <style>\n")
+    b.push_str("                .shell { max-width: 1120px; margin: 0 auto; padding: 1.5rem; }\n")
+    b.push_str("                .badge { border-radius: 999px; padding: 0.2rem 0.6rem; }\n")
+    b.push_str("            </style>\n")
+    b.push_str("        </head>\n")
+    b.push_str("        <body class=\"bg-slate-50 text-slate-900\">\n")
+    b.push_str("            <!-- Primary navigation header -->\n")
+    b.push_str("            @Nav(links, active_path)\n")
+    b.push_str("            <div class=\"banner\">@raw(banner_html)</div>\n")
+    b.push_str("            <main class=\"shell\">\n")
+    b.push_str("                { children... }\n")
+    b.push_str("            </main>\n")
+    b.push_str("            <script>\n")
+    b.push_str("                window.__BTEMPL_READY = true;\n")
+    b.push_str("            </script>\n")
+    b.push_str("        </body>\n")
+    b.push_str("    </html>\n")
+    b.push_str("}\n\n")
+
+    // Navigation component
+    b.push_str("pub templ Nav(links: Vec<NavLink>, active_path: str) {\n")
+    b.push_str("    <header class=\"site-header\">\n")
+    b.push_str("        <nav aria-label=\"Primary\">\n")
+    b.push_str("            <ul class=\"nav-list\">\n")
+    b.push_str("                for link in links {\n")
+    b.push_str("                    if link.href == active_path {\n")
+    b.push_str("                        <li class=\"nav-item active\">\n")
+    b.push_str("                            <a class=\"nav-link { link.variant }\" href={ link.href } aria-current=\"page\">{ link.label }</a>\n")
+    b.push_str("                        </li>\n")
+    b.push_str("                    } else {\n")
+    b.push_str("                        <li class=\"nav-item\">\n")
+    b.push_str("                            <a class=\"nav-link { link.variant }\" href={ link.href }>{ link.label }</a>\n")
+    b.push_str("                        </li>\n")
+    b.push_str("                    }\n")
+    b.push_str("                }\n")
+    b.push_str("            </ul>\n")
+    b.push_str("        </nav>\n")
+    b.push_str("    </header>\n")
+    b.push_str("}\n\n")
+
+    // User table component with loop, if/else, and match
+    b.push_str("pub templ UserTable(users: Vec<UserRow>, empty_msg: str) {\n")
+    b.push_str("    <section id=\"user-table\" class=\"panel\">\n")
+    b.push_str("        <h2>Team Members</h2>\n")
+    b.push_str("        if users.is_empty() {\n")
+    b.push_str("            <p class=\"empty-state\">{ empty_msg }</p>\n")
+    b.push_str("        } else {\n")
+    b.push_str("            <table class=\"data-table\">\n")
+    b.push_str("                <thead>\n")
+    b.push_str("                    <tr>\n")
+    b.push_str("                        <th>Name</th>\n")
+    b.push_str("                        <th>Email</th>\n")
+    b.push_str("                        <th>Role</th>\n")
+    b.push_str("                        <th>Status</th>\n")
+    b.push_str("                        <th>Actions</th>\n")
+    b.push_str("                    </tr>\n")
+    b.push_str("                </thead>\n")
+    b.push_str("                <tbody>\n")
+    b.push_str("                    for user in users {\n")
+    b.push_str("                        <tr data-user-id={ user.id }>\n")
+    b.push_str("                            <td>\n")
+    b.push_str("                                <a href={ user.profile_url }>{ user.name }</a>\n")
+    b.push_str("                            </td>\n")
+    b.push_str("                            <td>{ user.email }</td>\n")
+    b.push_str("                            <td>\n")
+    b.push_str("                                match user.role {\n")
+    b.push_str("                                    .Admin => {\n")
+    b.push_str("                                        <span class=\"badge badge-admin\">Admin</span>\n")
+    b.push_str("                                    }\n")
+    b.push_str("                                    .Editor => {\n")
+    b.push_str("                                        <span class=\"badge badge-editor\">Editor</span>\n")
+    b.push_str("                                    }\n")
+    b.push_str("                                    .Viewer => {\n")
+    b.push_str("                                        <span class=\"badge badge-viewer\">Viewer</span>\n")
+    b.push_str("                                    }\n")
+    b.push_str("                                }\n")
+    b.push_str("                            </td>\n")
+    b.push_str("                            <td>\n")
+    b.push_str("                                if user.active {\n")
+    b.push_str("                                    <span class=\"status active\">Active</span>\n")
+    b.push_str("                                } else {\n")
+    b.push_str("                                    <span class=\"status paused\">Paused</span>\n")
+    b.push_str("                                }\n")
+    b.push_str("                            </td>\n")
+    b.push_str("                            <td>\n")
+    b.push_str("                                <button type=\"button\" hx-delete=\"/api/users/{ user.id }\" hx-target=\"#user-table\" hx-swap=\"outerHTML\" disabled?={ !user.active }>Archive</button>\n")
+    b.push_str("                            </td>\n")
+    b.push_str("                        </tr>\n")
+    b.push_str("                    }\n")
+    b.push_str("                </tbody>\n")
+    b.push_str("            </table>\n")
+    b.push_str("        }\n")
+    b.push_str("    </section>\n")
+    b.push_str("}\n\n")
+
+    // HTMX form component
+    b.push_str("pub templ UserForm(action: str, csrf_token: str, is_saving: bool, variant: str, extra: btempl.Attrs) {\n")
+    b.push_str("    <form action={ action } method=\"post\" hx-post={ action } hx-target=\"#user-table\" hx-swap=\"outerHTML\" hx-indicator=\"#spinner\" { extra... }>\n")
+    b.push_str("        <input type=\"hidden\" name=\"csrf_token\" value={ csrf_token }>\n")
+    b.push_str("        <div class=\"field\">\n")
+    b.push_str("            <label for=\"member-name\">Full Name</label>\n")
+    b.push_str("            <input id=\"member-name\" name=\"name\" type=\"text\" required autofocus placeholder=\"Ada Lovelace\">\n")
+    b.push_str("        </div>\n")
+    b.push_str("        <div class=\"field\">\n")
+    b.push_str("            <label for=\"member-email\">Email</label>\n")
+    b.push_str("            <input id=\"member-email\" name=\"email\" type=\"email\" required placeholder=\"ada@example.com\">\n")
+    b.push_str("        </div>\n")
+    b.push_str("        <div class=\"actions\">\n")
+    b.push_str("            <button type=\"submit\" class=\"btn btn-{ variant }\" disabled?={ is_saving }>Invite Member ($0/mo)</button>\n")
+    b.push_str("            <span id=\"spinner\" class=\"htmx-indicator\">Saving...</span>\n")
+    b.push_str("        </div>\n")
+    b.push_str("    </form>\n")
+    b.push_str("}\n\n")
+
+    // Composed page component
+    b.push_str("pub templ DashboardPage(title: str, active_path: str, links: Vec<NavLink>, users: Vec<UserRow>, action: str, csrf_token: str, is_saving: bool, extra: btempl.Attrs, banner_html: str) {\n")
+    b.push_str("    @Layout(title, active_path, links, banner_html) {\n")
+    b.push_str("        <div class=\"dashboard-grid\">\n")
+    b.push_str("            @UserTable(users, \"No team members yet.\")\n")
+    b.push_str("            @UserForm(action, csrf_token, is_saving, \"primary\", extra)\n")
+    b.push_str("        </div>\n")
+    b.push_str("    }\n")
+    b.push_str("}\n")
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+priv fn escape_html_samples() -> Vec<str> {
+    let xs: Vec<str> = []
+    xs.push("Plain text without any special characters to exercise the fast bulk-copy path in btempl.")
+    xs.push("Tom & Jerry <script>alert(\"xss\")</script> 'quoted' > all")
+    xs.push("Price: $49.99 & free shipping for orders > $100 with <discount> tags")
+    xs.push("User bio: O'Reilly & Sons <engineering@example.com> \"staff\" engineer")
+    xs
+}
+
+priv fn escape_url_samples() -> Vec<str> {
+    let xs: Vec<str> = []
+    xs.push("https://example.com/users/42?tab=profile&sort=desc#activity")
+    xs.push("/api/v1/items?filter=a&b=c&q=<test>")
+    xs.push("javascript:alert('xss')")
+    xs.push("mailto:team@example.com?subject=Hello%20World")
+    xs
+}
+
+// ============================================================================
+// Native Blood benchmarks (`blood bench cli/bench_tests.blood`)
+// ============================================================================
+
+/// Benchmarks lexing a realistic multi-component `.btempl` template.
+@overflow(wrap)
+pub fn bench_lex_template(mut b: std.perf.Bencher) -> u64 {
+    let src = bench_fixture()
+    let acc: u64 = 0
+    while b.step() {
+        let count = try {
+            let toks = btempl_cli.lexer.tokenize(src)?
+            toks.len()
+        } catch {
+            btempl_cli.lexer.LexError { .. } => 0
+        }
+        acc = acc + count
+    }
+    acc.black_box()
+}
+
+/// Benchmarks parsing a realistic multi-component `.btempl` template into an AST.
+@overflow(wrap)
+pub fn bench_parse_template(mut b: std.perf.Bencher) -> u64 {
+    let src = bench_fixture()
+    let acc: u64 = 0
+    while b.step() {
+        let count = try {
+            let ast = btempl_cli.parser.parse(BENCH_PATH, src)?
+            ast.items.len()
+        } catch {
+            btempl_cli.parser.ParseError { .. } => 0
+        }
+        acc = acc + count
+    }
+    acc.black_box()
+}
+
+/// Benchmarks generating coalesced Blood code and a bidirectional SourceMap from a parsed AST.
+@overflow(wrap)
+pub fn bench_codegen_template(mut b: std.perf.Bencher) -> u64 {
+    let src = bench_fixture()
+    let ast_opt: Option<btempl_cli.ast.File> = try {
+        .Some(btempl_cli.parser.parse(BENCH_PATH, src)?)
+    } catch {
+        btempl_cli.parser.ParseError { .. } => .None
+    }
+    let .Some(ast) = ast_opt else { return 0 }
+    let acc: u64 = 0
+    while b.step() {
+        let gen = btempl_cli.codegen.generate(ast)
+        acc = acc + gen.code.len() + gen.source_map.mappings.len()
+    }
+    acc.black_box()
+}
+
+/// Benchmarks the full end-to-end `compile_source` pipeline (lex + parse + codegen + sourcemap).
+@overflow(wrap)
+pub fn bench_full_compile_pipeline(mut b: std.perf.Bencher) -> u64 {
+    let src = bench_fixture()
+    let acc: u64 = 0
+    while b.step() {
+        let n = try {
+            let gen = btempl_cli.codegen.compile_source(BENCH_PATH, src)?
+            gen.code.len() + gen.source_map.mappings.len()
+        } catch {
+            btempl_cli.parser.ParseError { .. } => 0
+        }
+        acc = acc + n
+    }
+    acc.black_box()
+}
+
+/// Benchmarks idempotent formatting via `format_source`.
+@overflow(wrap)
+pub fn bench_format_template(mut b: std.perf.Bencher) -> u64 {
+    let src = bench_fixture()
+    let acc: u64 = 0
+    while b.step() {
+        let n = try {
+            let formatted = btempl_cli.fmt.format_source(BENCH_PATH, src)?
+            formatted.len()
+        } catch {
+            btempl_cli.parser.ParseError { .. } => 0
+        }
+        acc = acc + n
+    }
+    acc.black_box()
+}
+
+/// Benchmarks bidirectional `src_to_gen` and `gen_to_src` lookups across all mappings.
+@overflow(wrap)
+pub fn bench_sourcemap_lookup(mut b: std.perf.Bencher) -> u64 {
+    let src = bench_fixture()
+    let gen_opt: Option<btempl_cli.codegen.GeneratedFile> = try {
+        .Some(btempl_cli.codegen.compile_source(BENCH_PATH, src)?)
+    } catch {
+        btempl_cli.parser.ParseError { .. } => .None
+    }
+    let .Some(gen) = gen_opt else { return 0 }
+    let sm = gen.source_map
+    let mcount = sm.mappings.len()
+    let acc: u64 = 0
+    while b.step() {
+        for i in 0..mcount {
+            let m = sm.mappings[i]
+            if sm.src_to_gen(m.src_line, m.src_col) is .Some(gp) {
+                acc = acc + gp.line + gp.col
+            }
+            if sm.gen_to_src(m.gen_line, m.gen_col) is .Some(sp) {
+                acc = acc + sp.line + sp.col
+            }
+        }
+    }
+    acc.black_box()
+}
+
+/// Benchmarks zero-GC HTML and URL escaping streaming into a reused `btempl.Writer`.
+@overflow(wrap)
+pub fn bench_escape_html_streaming(mut b: std.perf.Bencher) -> u64 {
+    let html_inputs = escape_html_samples()
+    let url_inputs = escape_url_samples()
+    let w = btempl.Writer.with_capacity(4096)
+    let acc: u64 = 0
+    while b.step() {
+        w.clear()
+        let ok = try {
+            for i in 0..html_inputs.len() {
+                btempl.write_escaped_html(mut w, html_inputs[i])?
+            }
+            for i in 0..url_inputs.len() {
+                btempl.write_escaped_url(mut w, url_inputs[i])?
+            }
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok {
+            acc = acc + w.len()
+        }
+    }
+    acc.black_box()
+}
+
+// ============================================================================
+// Runnable smoke test with `std.perf.now_ns()` timings & correctness checks
+// ============================================================================
+
+test "benchmarks_smoke" {
+    let src = bench_fixture()
+    assert src.len() > 2000
+
+    // 1. lex_template
+    let lex_iters: u64 = 50
+    let t0 = std.perf.now_ns()
+    let lex_tokens: u64 = 0
+    for _ in 0..lex_iters {
+        let toks = btempl_cli.lexer.tokenize(src)?
+        lex_tokens += toks.len()
+    }
+    let lex_ns = std.perf.now_ns() - t0
+    assert lex_tokens > 0
+    assert lex_ns > 0
+
+    // 2. parse_template
+    let parse_iters: u64 = 50
+    let t1 = std.perf.now_ns()
+    let parse_items: u64 = 0
+    for _ in 0..parse_iters {
+        let ast = btempl_cli.parser.parse(BENCH_PATH, src)?
+        parse_items += ast.items.len()
+    }
+    let parse_ns = std.perf.now_ns() - t1
+    assert parse_items == parse_iters * 6
+    assert parse_ns > 0
+
+    // 3. codegen_template
+    let ast = btempl_cli.parser.parse(BENCH_PATH, src)?
+    let codegen_iters: u64 = 50
+    let t2 = std.perf.now_ns()
+    let codegen_bytes: u64 = 0
+    for _ in 0..codegen_iters {
+        let gen = btempl_cli.codegen.generate(ast)
+        codegen_bytes += gen.code.len()
+    }
+    let codegen_ns = std.perf.now_ns() - t2
+    assert codegen_bytes > 0
+    assert codegen_ns > 0
+
+    // 4. full_compile_pipeline
+    let compile_iters: u64 = 50
+    let t3 = std.perf.now_ns()
+    let compile_bytes: u64 = 0
+    for _ in 0..compile_iters {
+        let gen = btempl_cli.codegen.compile_source(BENCH_PATH, src)?
+        compile_bytes += gen.code.len()
+    }
+    let compile_ns = std.perf.now_ns() - t3
+    assert compile_bytes == codegen_bytes
+    assert compile_ns > 0
+
+    // 5. format_template (and verify idempotency)
+    let fmt_once = btempl_cli.fmt.format_source(BENCH_PATH, src)?
+    let fmt_twice = btempl_cli.fmt.format_source(BENCH_PATH, fmt_once)?
+    assert fmt_twice == fmt_once
+    let fmt_iters: u64 = 50
+    let t4 = std.perf.now_ns()
+    let fmt_bytes: u64 = 0
+    for _ in 0..fmt_iters {
+        let out = btempl_cli.fmt.format_source(BENCH_PATH, src)?
+        fmt_bytes += out.len()
+    }
+    let fmt_ns = std.perf.now_ns() - t4
+    assert fmt_bytes > 0
+    assert fmt_ns > 0
+
+    // 6. sourcemap_lookup
+    let compiled = btempl_cli.codegen.compile_source(BENCH_PATH, src)?
+    let sm = compiled.source_map
+    assert !sm.mappings.is_empty()
+    let sm_iters: u64 = 200
+    let t5 = std.perf.now_ns()
+    let sm_hits: u64 = 0
+    for _ in 0..sm_iters {
+        for i in 0..sm.mappings.len() {
+            let m = sm.mappings[i]
+            if sm.src_to_gen(m.src_line, m.src_col).is_some() {
+                sm_hits += 1
+            }
+            if sm.gen_to_src(m.gen_line, m.gen_col).is_some() {
+                sm_hits += 1
+            }
+        }
+    }
+    let sm_ns = std.perf.now_ns() - t5
+    assert sm_hits == sm_iters * sm.mappings.len() * 2
+    assert sm_ns > 0
+
+    // 7. escape_html_streaming (reused Writer capacity, verify HTML & URL sanitization)
+    let html_inputs = escape_html_samples()
+    let url_inputs = escape_url_samples()
+    let w = btempl.Writer.with_capacity(4096)
+    // Verify correctness on one pass
+    for i in 0..html_inputs.len() {
+        btempl.write_escaped_html(mut w, html_inputs[i])?
+    }
+    for i in 0..url_inputs.len() {
+        btempl.write_escaped_url(mut w, url_inputs[i])?
+    }
+    let rendered = w.to_str()
+    assert rendered.contains("&lt;script&gt;")
+    assert !rendered.contains("javascript:")
+
+    let esc_iters: u64 = 500
+    let t6 = std.perf.now_ns()
+    let esc_bytes: u64 = 0
+    for _ in 0..esc_iters {
+        w.clear()
+        for i in 0..html_inputs.len() {
+            btempl.write_escaped_html(mut w, html_inputs[i])?
+        }
+        for i in 0..url_inputs.len() {
+            btempl.write_escaped_url(mut w, url_inputs[i])?
+        }
+        esc_bytes += w.len()
+    }
+    let esc_ns = std.perf.now_ns() - t6
+    assert esc_bytes == esc_iters * rendered.len()
+    assert esc_ns > 0
+}
