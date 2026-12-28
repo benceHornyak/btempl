@@ -1,7 +1,5 @@
 import {
   AbsoluteFill,
-  Html5Audio,
-  staticFile,
   Composition,
   registerRoot,
   Sequence,
@@ -62,7 +60,6 @@ function Promo() {
         <Hero outro />
       </Sequence>
       <Cuts />
-      <Html5Audio src={staticFile("foley.wav")} />
       <Grain />
     </AbsoluteFill>
   );

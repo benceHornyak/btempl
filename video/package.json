@@ -5,9 +5,7 @@
   "scripts": {
     "dev": "remotion studio",
     "check": "tsc",
-    "render": "remotion render BtemplPromo out/btempl-promo.mp4 --crf=15",
-    "prerender": "node foley.mjs",
-    "predev": "node foley.mjs"
+    "render": "remotion render BtemplPromo out/btempl-promo.mp4 --crf=15 --muted"
   },
   "dependencies": {
     "@remotion/cli": "4.0.551",
