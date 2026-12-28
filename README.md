@@ -1,5 +1,7 @@
 # btempl
 
+[![BloodPkg](https://bloodpkg.org/badge/bencehornyak/btempl.svg)](https://bloodpkg.org/pkg/bencehornyak/btempl/)
+
 **`btempl` v0.1.0** is a Go `templ`-style HTML templating language, transpiler, zero-GC runtime library, formatter, SSE dev live-reload proxy, and bidirectional LSP proxy — written in pure [Blood](https://blood-lang.org) for Blood.
 
 Templates live in `.btempl` files and compile ahead-of-time into idiomatic, type-checked `*_templ.blood` source files with static HTML coalescing, context-aware XSS escaping, and first-class Blood `needs` / `fails` / `provide` integration.
