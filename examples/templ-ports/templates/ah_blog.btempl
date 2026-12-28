@@ -1,0 +1,60 @@
+namespace templ_ports
+
+pub struct BlogPost {
+    pub slug: str
+    pub title: str
+    pub author: str
+    pub summary: str
+    pub published: str
+}
+
+// Ported from `a-h/templ/examples/blog` layout component.
+pub templ BlogLayout(title: str) {
+    <!DOCTYPE html>
+    <html lang="en">
+        <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>{ title }</title>
+        </head>
+        <body class="blog-body">
+            <header class="blog-header">
+                <nav aria-label="Blog navigation">
+                    <a class="brand" href="/">{ title }</a>
+                    <a href="/archive">Archive</a>
+                    <a href="/about">About</a>
+                </nav>
+            </header>
+            <main class="blog-main">
+                { children... }
+            </main>
+            <footer class="blog-footer">
+                <p>Published with btempl</p>
+            </footer>
+        </body>
+    </html>
+}
+
+// Ported from `a-h/templ/examples/blog` index page.
+pub templ BlogIndex(posts: Vec<BlogPost>) {
+    @BlogLayout("Blood Blog") {
+        <section class="posts-feed">
+            <h1>Latest Posts</h1>
+            for post in posts {
+                <article class="post-card">
+                    <header>
+                        <h2>
+                            <a href="/posts/{ post.slug }">{ post.title }</a>
+                        </h2>
+                        <p class="post-meta">
+                            By <span class="author">{ post.author }</span>
+                            <time datetime={ post.published }>{ post.published }</time>
+                        </p>
+                    </header>
+                    <p class="post-summary">{ post.summary }</p>
+                    <a class="read-more" href="/posts/{ post.slug }">Read more</a>
+                </article>
+            }
+        </section>
+    }
+}

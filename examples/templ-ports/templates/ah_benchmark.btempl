@@ -1,0 +1,40 @@
+namespace templ_ports
+
+pub struct Person {
+    pub name: str
+    pub email: str
+    pub is_admin: bool
+}
+
+// Ported from `a-h/templ/benchmarks/templ/template.templ`.
+pub templ RenderPerson(p: Person, title: str, items: Vec<str>) {
+    <!DOCTYPE html>
+    <html lang="en">
+        <head>
+            <meta charset="utf-8">
+            <title>{ title }</title>
+        </head>
+        <body>
+            <header class="profile-header">
+                <h1>{ p.name }</h1>
+                if p.is_admin {
+                    <span class="badge badge-admin">Admin</span>
+                } else {
+                    <span class="badge badge-member">Member</span>
+                }
+            </header>
+            <hr noshade?={ p.is_admin }>
+            <section class="contact">
+                <p>Contact: <a href={ p.email }>{ p.email }</a></p>
+            </section>
+            <section class="items">
+                <h2>{ title }</h2>
+                <ul class="item-list">
+                    for item in items {
+                        <li class="item">{ item }</li>
+                    }
+                </ul>
+            </section>
+        </body>
+    </html>
+}

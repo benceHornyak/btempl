@@ -1,0 +1,43 @@
+namespace templ_ports
+
+pub struct TodoItem {
+    pub id: str
+    pub title: str
+    pub done: bool
+}
+
+// Ported from `kkoutsilis/todo-go-htmx` and `emarifer/go-echo-templ-htmx`.
+pub templ TodoRow(item: TodoItem) {
+    <li class="todo-row" id="todo-{ item.id }">
+        <label class="todo-toggle">
+            <input type="checkbox" checked?={ item.done } hx-put={ item.id } hx-swap="outerHTML">
+            if item.done {
+                <span class="todo-title done">{ item.title }</span>
+            } else {
+                <span class="todo-title">{ item.title }</span>
+            }
+        </label>
+        <button type="button" class="todo-delete" hx-delete={ item.id } hx-target="#todo-{ item.id }" hx-swap="outerHTML">Delete</button>
+    </li>
+}
+
+// Full HTMX Todo CRUD list calling `@TodoRow` in a `for` loop.
+pub templ TodoApp(todos: Vec<TodoItem>, remaining: str) {
+    <section class="todo-app">
+        <header class="todo-header">
+            <h1>Todos</h1>
+            <form class="todo-form" hx-post="/todos" hx-target="#todo-list" hx-swap="beforeend">
+                <input type="text" name="title" placeholder="What needs to be done?" required>
+                <button type="submit">Add</button>
+            </form>
+        </header>
+        <ul id="todo-list" class="todo-list">
+            for todo in todos {
+                @TodoRow(todo)
+            }
+        </ul>
+        <footer class="todo-footer">
+            <span class="todo-count">{ remaining } items left</span>
+        </footer>
+    </section>
+}

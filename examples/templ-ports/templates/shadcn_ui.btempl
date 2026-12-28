@@ -1,0 +1,50 @@
+namespace templ_ports
+
+// Ported from `axadrn/shadcn-templ` Button component.
+pub templ Button(label: str, variant: str, disabled: bool, extra: btempl.Attrs) {
+    if variant == "destructive" {
+        <button type="button" class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-destructive text-destructive-foreground" disabled?={ disabled } { extra... }>{ label }</button>
+    } else if variant == "outline" {
+        <button type="button" class="inline-flex items-center justify-center rounded-md text-sm font-medium border border-input bg-background" disabled?={ disabled } { extra... }>{ label }</button>
+    } else {
+        <button type="button" class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground" disabled?={ disabled } { extra... }>{ label }</button>
+    }
+}
+
+// Ported from `axadrn/shadcn-templ` Badge component.
+pub templ Badge(text: str, tone: str) {
+    <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold badge-{ tone }">{ text }</span>
+}
+
+// Ported from `axadrn/shadcn-templ` Card component with children slot.
+pub templ Card(title: str, description: str) {
+    <div class="rounded-lg border bg-card text-card-foreground shadow-sm">
+        <div class="flex flex-col space-y-1.5 p-6">
+            <h3 class="text-2xl font-semibold leading-none tracking-tight">{ title }</h3>
+            <p class="text-sm text-muted-foreground">{ description }</p>
+        </div>
+        <div class="p-6 pt-0">
+            { children... }
+        </div>
+    </div>
+}
+
+// Ported from `axadrn/shadcn-templ` dashboard composition.
+pub templ ShadcnDashboard(user_name: str, active: bool, btn_attrs: btempl.Attrs) {
+    <section class="dashboard-grid">
+        @Card("Account Overview", "Manage workspace access and deployment controls") {
+            <div class="user-summary">
+                <span class="user-name">{ user_name }</span>
+                if active {
+                    @Badge("Active", "success")
+                } else {
+                    @Badge("Suspended", "destructive")
+                }
+            </div>
+            <div class="actions">
+                @Button("Deploy Release", "primary", !active, btn_attrs)
+                @Button("Revoke Token", "destructive", false, btempl.Attrs.new())
+            </div>
+        }
+    </section>
+}

@@ -1,0 +1,9 @@
+/// Real-world Go templ GitHub repository ports rendered and benchmarked in btempl.
+Package {
+    name: "templ_ports"
+    src: "."
+    deps: [
+        Dep { name: "btempl" }
+    ]
+    caps: []
+}

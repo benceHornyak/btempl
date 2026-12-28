@@ -1,5 +1,5 @@
 /// btempl workspace: the `btempl` compiler/CLI/LSP tool, the `pkg/btempl` runtime library,
 /// and the `examples/htmx-app` demo application.
 Workspace {
-    members: ["pkg/btempl", "cli", "examples/htmx-app"]
+    members: ["pkg/btempl", "cli", "examples/htmx-app", "examples/templ-ports"]
 }

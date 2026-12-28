@@ -1,0 +1,71 @@
+namespace templ_ports
+
+pub struct Article {
+    pub slug: str
+    pub title: str
+    pub description: str
+    pub author: str
+    pub avatar_url: str
+    pub created_at: str
+    pub favorites: str
+    pub tags: Vec<str>
+}
+
+// Ported from `BerkeleyTrue/conduit-go-htmx` (RealWorld Medium.com clone).
+pub templ ConduitFeed(articles: Vec<Article>, active_tag: Option<str>) {
+    <div class="conduit-app">
+        <nav class="navbar navbar-light">
+            <div class="container">
+                <a class="navbar-brand" href="/">conduit</a>
+                <ul class="nav navbar-nav pull-xs-right">
+                    <li class="nav-item">
+                        <a class="nav-link active" href="/">Home</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="/editor">New Article</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="/settings">Settings</a>
+                    </li>
+                </ul>
+            </div>
+        </nav>
+        <main class="home-page">
+            if active_tag is .Some(t) {
+                <div class="tag-filter-banner">
+                    <span>Filtering by tag: </span>
+                    <strong class="active-tag">#{ t }</strong>
+                    <a class="clear-tag" href="/">Clear</a>
+                </div>
+            }
+            <section class="article-feed">
+                for a in articles {
+                    <article class="article-preview">
+                        <div class="article-meta">
+                            <a href="/profile/{ a.author }">
+                                <img class="author-avatar" src={ a.avatar_url } alt={ a.author }>
+                            </a>
+                            <div class="info">
+                                <a class="author" href="/profile/{ a.author }">{ a.author }</a>
+                                <span class="date">{ a.created_at }</span>
+                            </div>
+                            <button type="button" class="btn btn-outline-primary btn-sm pull-xs-right" hx-post="/api/articles/{ a.slug }/favorite" hx-swap="outerHTML">
+                                <span class="fav-count">{ a.favorites }</span>
+                            </button>
+                        </div>
+                        <a class="preview-link" href="/article/{ a.slug }">
+                            <h1>{ a.title }</h1>
+                            <p>{ a.description }</p>
+                            <span>Read more...</span>
+                            <ul class="tag-list">
+                                for tag in a.tags {
+                                    <li class="tag-default tag-pill tag-outline">{ tag }</li>
+                                }
+                            </ul>
+                        </a>
+                    </article>
+                }
+            </section>
+        </main>
+    </div>
+}

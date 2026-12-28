@@ -1,0 +1,329 @@
+/// Unit tests and native `blood bench` suite for the 5 real-world Go `templ` GitHub ports.
+namespace templ_ports
+
+// ============================================================================
+// Fixture builders
+// ============================================================================
+
+priv fn make_person_items(count: u64) -> Vec<str> {
+    let items: Vec<str> = []
+    for i in 0..count {
+        items.push("Benchmark item #${i + 1} with <safe> & escaped text")
+    }
+    items
+}
+
+priv fn make_blog_posts(count: u64) -> Vec<BlogPost> {
+    let posts: Vec<BlogPost> = []
+    for i in 0..count {
+        let n = i + 1
+        posts.push(BlogPost {
+            slug: "zero-gc-templates-${n}"
+            title: "Zero-GC HTML Templates in Blood — Part ${n}"
+            author: "Ada Lovelace"
+            summary: "How btempl compiles type-safe .btempl views directly into coalesced Blood byte writes."
+            published: "2026-12-${n}"
+        })
+    }
+    posts
+}
+
+priv fn make_shadcn_attrs() -> btempl.Attrs {
+    let attrs = btempl.Attrs.new()
+    attrs.set("id", "deploy-btn")
+    attrs.set("data-testid", "deploy-release")
+    attrs.set("hx-post", "/api/deployments")
+    attrs.set("hx-swap", "outerHTML")
+    attrs
+}
+
+priv fn make_todos(count: u64) -> Vec<TodoItem> {
+    let todos: Vec<TodoItem> = []
+    for i in 0..count {
+        let n = i + 1
+        todos.push(TodoItem {
+            id: "/todos/${n}"
+            title: "Ship btempl milestone #${n}"
+            done: (i % 3) == 0
+        })
+    }
+    todos
+}
+
+priv fn make_conduit_articles(count: u64) -> Vec<Article> {
+    let articles: Vec<Article> = []
+    for i in 0..count {
+        let n = i + 1
+        let tags: Vec<str> = []
+        tags.push("blood")
+        tags.push("htmx")
+        tags.push("templ-${n}")
+        articles.push(Article {
+            slug: "realworld-conduit-article-${n}"
+            title: "Building RealWorld Conduit with Blood & HTMX #${n}"
+            description: "Streaming type-safe server-rendered HTML feeds with zero garbage collection."
+            author: "author_${n}"
+            avatar_url: "https://cdn.example.com/avatars/${n}.png"
+            created_at: "2026-12-28"
+            favorites: "${n * 7}"
+            tags: move tags
+        })
+    }
+    articles
+}
+
+// ============================================================================
+// Unit tests (rendering correctness + XSS / URL sanitization)
+// ============================================================================
+
+test "ah_benchmark RenderPerson renders HTML, conditional noshade, and sanitizes XSS" {
+    let p = Person {
+        name: "Alice <script>alert(1)</script>"
+        email: "mailto:alice@example.com"
+        is_admin: true
+    }
+    let items: Vec<str> = ["Alpha & Beta", "Gamma <Delta>"]
+    let w = btempl.Writer.with_capacity(1024)
+    RenderPerson(mut w, p, "Team Directory", items)?
+    let html = w.to_str()
+
+    assert html.starts_with("<!DOCTYPE html><html lang=\"en\"><head>")
+    assert html.contains("<title>Team Directory</title>")
+    assert html.contains("<h1>Alice &lt;script&gt;alert(1)&lt;/script&gt;</h1>")
+    assert !html.contains("<script>alert(1)</script>")
+    assert html.contains("<span class=\"badge badge-admin\">Admin</span>")
+    assert html.contains("<hr noshade>")
+    assert html.contains("<a href=\"mailto:alice@example.com\">mailto:alice@example.com</a>")
+    assert html.contains("<li class=\"item\">Alpha &amp; Beta</li>")
+    assert html.contains("<li class=\"item\">Gamma &lt;Delta&gt;</li>")
+
+    // Verify unsafe javascript: URL in email is neutralized to about:invalid
+    let evil = Person {
+        name: "Mallory"
+        email: "javascript:alert(1)"
+        is_admin: false
+    }
+    w.clear()
+    RenderPerson(mut w, evil, "Security Check", [])?
+    let evil_html = w.to_str()
+    assert evil_html.contains("<span class=\"badge badge-member\">Member</span>")
+    assert evil_html.contains("<hr>")
+    assert !evil_html.contains("noshade")
+    assert evil_html.contains("<a href=\"about:invalid\">javascript:alert(1)</a>")
+}
+
+test "ah_blog BlogIndex wraps posts in BlogLayout and escapes XSS" {
+    let posts: Vec<BlogPost> = [
+        BlogPost {
+            slug: "hello-blood"
+            title: "Hello <Blood> & btempl"
+            author: "Grace \"Hopper\""
+            summary: "Fast & safe server rendering."
+            published: "2026-12-28"
+        }
+    ]
+    let w = btempl.Writer.with_capacity(1024)
+    BlogIndex(mut w, posts)?
+    let html = w.to_str()
+
+    assert html.starts_with("<!DOCTYPE html><html lang=\"en\">")
+    assert html.contains("<title>Blood Blog</title>")
+    assert html.contains("<main class=\"blog-main\"><section class=\"posts-feed\">")
+    assert html.contains("<article class=\"post-card\">")
+    assert html.contains("<a href=\"/posts/hello-blood\">Hello &lt;Blood&gt; &amp; btempl</a>")
+    assert html.contains("Grace &quot;Hopper&quot;")
+    assert html.contains("<time datetime=\"2026-12-28\">2026-12-28</time>")
+    assert html.contains("<a class=\"read-more\" href=\"/posts/hello-blood\">Read more</a>")
+}
+
+test "shadcn_ui ShadcnDashboard composes Card, Badge, Button, disabled?, and spread attrs" {
+    let attrs = make_shadcn_attrs()
+    attrs.set("onclick", "noop()")
+    attrs.set("bad name", "ignored")
+    let w = btempl.Writer.with_capacity(1024)
+    ShadcnDashboard(mut w, "Bence <admin>", true, attrs)?
+    let html = w.to_str()
+
+    assert html.contains("<section class=\"dashboard-grid\">")
+    assert html.contains("Account Overview")
+    assert html.contains("<span class=\"user-name\">Bence &lt;admin&gt;</span>")
+    assert html.contains("badge-success\">Active</span>")
+    assert html.contains("id=\"deploy-btn\"")
+    assert html.contains("hx-post=\"/api/deployments\"")
+    assert !html.contains("bad name")
+    assert !html.contains(" disabled")
+
+    // Inactive user disables primary deploy button and shows Suspended badge
+    w.clear()
+    ShadcnDashboard(mut w, "Guest", false, btempl.Attrs.new())?
+    let inactive_html = w.to_str()
+    assert inactive_html.contains("badge-destructive\">Suspended</span>")
+    assert inactive_html.contains(" disabled>")
+}
+
+test "todo_htmx TodoApp renders HTMX checkboxes, delete buttons, and escapes titles" {
+    let todos: Vec<TodoItem> = [
+        TodoItem { id: "/todos/1", title: "Buy <milk> & eggs", done: true }
+        TodoItem { id: "/todos/2", title: "Write benchmarks", done: false }
+    ]
+    let w = btempl.Writer.with_capacity(1024)
+    TodoApp(mut w, todos, "1")?
+    let html = w.to_str()
+
+    assert html.contains("<section class=\"todo-app\">")
+    assert html.contains("hx-post=\"/todos\"")
+    assert html.contains("<input type=\"checkbox\" checked hx-put=\"/todos/1\" hx-swap=\"outerHTML\">")
+    assert html.contains("<span class=\"todo-title done\">Buy &lt;milk&gt; &amp; eggs</span>")
+    assert html.contains("<input type=\"checkbox\" hx-put=\"/todos/2\" hx-swap=\"outerHTML\">")
+    assert html.contains("<span class=\"todo-title\">Write benchmarks</span>")
+    assert html.contains("hx-delete=\"/todos/1\"")
+    assert html.contains("<span class=\"todo-count\">1 items left</span>")
+}
+
+test "conduit_feed ConduitFeed renders tag filter, nested tags, and sanitizes avatar_url" {
+    let safe_tags: Vec<str> = ["blood", "htmx", "<xss>"]
+    let articles: Vec<Article> = [
+        Article {
+            slug: "conduit-intro"
+            title: "Conduit <RealWorld>"
+            description: "Medium clone powered by HTMX & btempl"
+            author: "jdoe"
+            avatar_url: "javascript:alert(1)"
+            created_at: "2026-12-28"
+            favorites: "42"
+            tags: move safe_tags
+        }
+    ]
+    let w = btempl.Writer.with_capacity(2048)
+    ConduitFeed(mut w, articles, .Some("htmx<script>"))?
+    let html = w.to_str()
+
+    assert html.contains("<a class=\"navbar-brand\" href=\"/\">conduit</a>")
+    assert html.contains("<strong class=\"active-tag\">#htmx&lt;script&gt;</strong>")
+    assert !html.contains("javascript:alert(1)")
+    assert html.contains("src=\"about:invalid\"")
+    assert html.contains("hx-post=\"/api/articles/conduit-intro/favorite\"")
+    assert html.contains("<span class=\"fav-count\">42</span>")
+    assert html.contains("<h1>Conduit &lt;RealWorld&gt;</h1>")
+    assert html.contains("<li class=\"tag-default tag-pill tag-outline\">&lt;xss&gt;</li>")
+
+    // Without active_tag, banner is omitted
+    w.clear()
+    ConduitFeed(mut w, [], .None)?
+    let empty_html = w.to_str()
+    assert !empty_html.contains("tag-filter-banner")
+}
+
+// ============================================================================
+// Native Blood benchmarks (`blood bench examples/templ-ports/ports_tests.blood`)
+// ============================================================================
+
+/// Benchmarks `a-h/templ` official benchmark template rendered with 20 items.
+@overflow(wrap)
+pub fn bench_port_ah_templ_official(mut b: std.perf.Bencher) -> u64 {
+    let person = Person {
+        name: "Alan Turing"
+        email: "mailto:alan@bletchley.example"
+        is_admin: true
+    }
+    let items = make_person_items(20)
+    let w = btempl.Writer.with_capacity(4096)
+    let acc: u64 = 0
+    while b.step() {
+        w.clear()
+        let ok = try {
+            RenderPerson(mut w, person, "Official templ Benchmark", items)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok {
+            acc = acc + w.len()
+        }
+    }
+    acc.black_box()
+}
+
+/// Benchmarks `a-h/templ/examples/blog` rendering 15 blog posts inside `BlogLayout`.
+@overflow(wrap)
+pub fn bench_port_ah_blog(mut b: std.perf.Bencher) -> u64 {
+    let posts = make_blog_posts(15)
+    let w = btempl.Writer.with_capacity(8192)
+    let acc: u64 = 0
+    while b.step() {
+        w.clear()
+        let ok = try {
+            BlogIndex(mut w, posts)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok {
+            acc = acc + w.len()
+        }
+    }
+    acc.black_box()
+}
+
+/// Benchmarks `axadrn/shadcn-templ` dashboard composition with Card, Badge, Button, and spread attrs.
+@overflow(wrap)
+pub fn bench_port_shadcn_ui(mut b: std.perf.Bencher) -> u64 {
+    let attrs = make_shadcn_attrs()
+    let w = btempl.Writer.with_capacity(2048)
+    let acc: u64 = 0
+    while b.step() {
+        w.clear()
+        let ok = try {
+            ShadcnDashboard(mut w, "Grace Hopper", true, attrs)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok {
+            acc = acc + w.len()
+        }
+    }
+    acc.black_box()
+}
+
+/// Benchmarks `kkoutsilis/todo-go-htmx` / `emarifer/go-echo-templ-htmx` with 50 HTMX Todo rows.
+@overflow(wrap)
+pub fn bench_port_todo_htmx_50(mut b: std.perf.Bencher) -> u64 {
+    let todos = make_todos(50)
+    let w = btempl.Writer.with_capacity(16384)
+    let acc: u64 = 0
+    while b.step() {
+        w.clear()
+        let ok = try {
+            TodoApp(mut w, todos, "33")?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok {
+            acc = acc + w.len()
+        }
+    }
+    acc.black_box()
+}
+
+/// Benchmarks `BerkeleyTrue/conduit-go-htmx` rendering 20 Conduit articles × 3 tags each.
+@overflow(wrap)
+pub fn bench_port_conduit_feed_20(mut b: std.perf.Bencher) -> u64 {
+    let articles = make_conduit_articles(20)
+    let w = btempl.Writer.with_capacity(32768)
+    let acc: u64 = 0
+    while b.step() {
+        w.clear()
+        let ok = try {
+            ConduitFeed(mut w, articles, .Some("htmx"))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok {
+            acc = acc + w.len()
+        }
+    }
+    acc.black_box()
+}
