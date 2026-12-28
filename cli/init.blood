@@ -1,0 +1,355 @@
+/// Project scaffolder for `btempl init [dir] [--name=<pkg>]`.
+/// Generates a ready-to-run Blood + HTMX + `btempl` starter application.
+namespace btempl_cli.init
+
+/// Error returned when project scaffolding fails validation or would overwrite existing files.
+@derive(std.Eq, std.Show)
+pub struct InitError {
+    pub message: str,
+}
+
+/// Summary returned after scaffolding a new `btempl` project.
+@derive(std.Eq, std.Show)
+pub struct InitResult {
+    pub dir: str,
+    pub pkg_name: str,
+    pub files_created: Vec<str>,
+}
+
+priv fn is_ascii_letter(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+/// Returns `true` when `name` is a valid non-empty Blood package identifier
+/// (ASCII letters, digits, or `_`, starting with a letter or `_`).
+pub fn is_valid_pkg_name(name: str) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    let first = name.byte(0)
+    if !is_ascii_letter(first) && first != '_' {
+        return false
+    }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !is_ascii_letter(b) && !is_ascii_digit(b) && b != '_' {
+            return false
+        }
+    }
+    true
+}
+
+/// Derives a default Blood package name from a target directory path, falling back to `"my_app"`.
+pub fn derive_pkg_name(dir: str) -> str {
+    let trimmed = dir.trim()
+    let end = trimmed.len()
+    while end > 0 && (trimmed.byte(end - 1) == '/' || trimmed.byte(end - 1) == '\\') {
+        end -= 1
+    }
+    if end == 0 {
+        return "my_app"
+    }
+    let start = end
+    while start > 0 && trimmed.byte(start - 1) != '/' && trimmed.byte(start - 1) != '\\' {
+        start -= 1
+    }
+    let base = trimmed[start..end].clone()
+    if base.is_empty() || base == "." || base == ".." {
+        return "my_app"
+    }
+
+    let out = std.bytes.Bytes.with_capacity(base.len())
+    for i in 0..base.len() {
+        let b = base.byte(i)
+        if b == '-' {
+            out.push_byte('_')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    let candidate = std.bytes.Bytes.into_str(move out) ?? "my_app"
+    if is_valid_pkg_name(candidate) {
+        candidate
+    } else {
+        "my_app"
+    }
+}
+
+priv fn join_project_path(dir: str, rel: str) -> str {
+    if dir == "." || dir.is_empty() {
+        rel.clone()
+    } else {
+        std.path.join(dir, rel)
+    }
+}
+
+priv fn render_package_blood(pkg_name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("Package {\n")
+    out.push_str("    name: \"")
+    out.push_str(pkg_name)
+    out.push_str("\"\n")
+    out.push_str("    src: \".\"\n")
+    out.push_str("    entry: \"")
+    out.push_str(pkg_name)
+    out.push_str(".main\"\n")
+    out.push_str("    deps: [\n")
+    out.push_str("        Dep { name: \"btempl\" }\n")
+    out.push_str("    ]\n")
+    out.push_str("    caps: [.Net, .Stdio, .Clock]\n")
+    out.push_str("    test_caps: [.Net, .Stdio, .Clock]\n")
+    out.push_str("}\n")
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn render_layout_btempl(pkg_name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(768)
+    out.push_str("namespace ")
+    out.push_str(pkg_name)
+    out.push_str("\n\n")
+    out.push_str("pub templ Layout(title: str) needs { std.sys.Clock } {\n")
+    out.push_str("    <!DOCTYPE html>\n")
+    out.push_str("    <html lang=\"en\">\n")
+    out.push_str("        <head>\n")
+    out.push_str("            <meta charset=\"utf-8\">\n")
+    out.push_str("            <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+    out.push_str("            <title>{ title }</title>\n")
+    out.push_str("            <script src=\"https://unpkg.com/htmx.org@2.0.4\"></script>\n")
+    out.push_str("        </head>\n")
+    out.push_str("        <body>\n")
+    out.push_str("            let ts = std.sys.Clock.now()\n")
+    out.push_str("            <header>\n")
+    out.push_str("                <h1>{ title }</h1>\n")
+    out.push_str("                <time class=\"server-clock\">{ std.text.show(ts) }</time>\n")
+    out.push_str("            </header>\n")
+    out.push_str("            <main>\n")
+    out.push_str("                { children... }\n")
+    out.push_str("            </main>\n")
+    out.push_str("            <footer>Built with btempl and Blood</footer>\n")
+    out.push_str("        </body>\n")
+    out.push_str("    </html>\n")
+    out.push_str("}\n")
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn render_index_btempl(pkg_name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(768)
+    out.push_str("namespace ")
+    out.push_str(pkg_name)
+    out.push_str("\n\n")
+    out.push_str("pub templ CounterPartial(count: i64) {\n")
+    out.push_str("    <div id=\"counter\">\n")
+    out.push_str("        <p>Count: <strong>{ std.text.show(count) }</strong></p>\n")
+    out.push_str("        <form hx-post=\"/increment\" hx-target=\"#counter\" hx-swap=\"outerHTML\">\n")
+    out.push_str("            <input type=\"hidden\" name=\"count\" value={ std.text.show(count) }>\n")
+    out.push_str("            <button type=\"submit\">Increment</button>\n")
+    out.push_str("        </form>\n")
+    out.push_str("    </div>\n")
+    out.push_str("}\n\n")
+    out.push_str("pub templ IndexPage(title: str, count: i64) needs { std.sys.Clock } {\n")
+    out.push_str("    @Layout(title) {\n")
+    out.push_str("        <section class=\"hero\">\n")
+    out.push_str("            <h2>Welcome to { title }</h2>\n")
+    out.push_str("            <p>Edit <code>templates/index.btempl</code> and run <code>btempl generate --watch</code>.</p>\n")
+    out.push_str("            @CounterPartial(count)\n")
+    out.push_str("        </section>\n")
+    out.push_str("    }\n")
+    out.push_str("}\n")
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn render_main_blood(pkg_name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048)
+    out.push_str("namespace ")
+    out.push_str(pkg_name)
+    out.push_str("\n\n")
+    out.push_str(r"priv fn http_response(status: str, content_type: str, body: str) -> str {")
+    out.push_str("\n")
+    out.push_str("    ")
+    out.push_str(r#""HTTP/1.1 ${status}\r\nContent-Type: ${content_type}\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}""#)
+    out.push_str("\n}\n\n")
+    out.push_str("priv fn parse_count_field(body: str) -> i64 {\n")
+    out.push_str("    let pairs = body.split(\"&\")\n")
+    out.push_str("    for i in 0..pairs.len() {\n")
+    out.push_str("        let pair = pairs[i]\n")
+    out.push_str("        if pair.starts_with(\"count=\") {\n")
+    out.push_str("            let raw = pair[6..pair.len()].clone()\n")
+    out.push_str("            let parsed = std.num.parse_i64(raw) catch {\n")
+    out.push_str("                std.Malformed { .. } => 0\n")
+    out.push_str("                std.Overflow { .. } => 0\n")
+    out.push_str("            }\n")
+    out.push_str("            return parsed\n")
+    out.push_str("        }\n")
+    out.push_str("    }\n")
+    out.push_str("    0\n")
+    out.push_str("}\n\n")
+    out.push_str("/// Handles an HTTP request by rendering compiled btempl templates into `btempl.Writer`.\n")
+    out.push_str("pub fn handle_request(method: str, path: str, body: str) -> str needs { std.sys.Clock } fails { std.sys.IoError } {\n")
+    out.push_str("    if method == \"GET\" && path == \"/\" {\n")
+    out.push_str("        let w = btempl.Writer.with_capacity(1024)\n")
+    out.push_str("        IndexPage(mut w, \"")
+    out.push_str(pkg_name)
+    out.push_str("\", 0)?\n")
+    out.push_str("        let html = btempl.Writer.into_str(move w)\n")
+    out.push_str("        http_response(\"200 OK\", \"text/html; charset=utf-8\", html)\n")
+    out.push_str("    } else if method == \"POST\" && path == \"/increment\" {\n")
+    out.push_str("        let next = parse_count_field(body) + 1\n")
+    out.push_str("        let w = btempl.Writer.with_capacity(512)\n")
+    out.push_str("        CounterPartial(mut w, next)?\n")
+    out.push_str("        let html = btempl.Writer.into_str(move w)\n")
+    out.push_str("        http_response(\"200 OK\", \"text/html; charset=utf-8\", html)\n")
+    out.push_str("    } else {\n")
+    out.push_str("        http_response(\"404 Not Found\", \"text/plain; charset=utf-8\", \"Not Found\\n\")\n")
+    out.push_str("    }\n")
+    out.push_str("}\n\n")
+    out.push_str("priv fn handle_raw_http(raw: str) -> str needs { std.sys.Clock } fails { std.sys.IoError } {\n")
+    out.push_str("    let sep: Option<u64> = try {\n")
+    out.push_str("        .Some(raw.find(\"\\r\\n\\r\\n\")?)\n")
+    out.push_str("    } catch {\n")
+    out.push_str("        NotFound { .. } => .None\n")
+    out.push_str("    }\n")
+    out.push_str("    let header_block = if sep is .Some(idx) {\n")
+    out.push_str("        raw[0..idx].clone()\n")
+    out.push_str("    } else {\n")
+    out.push_str("        raw.clone()\n")
+    out.push_str("    }\n")
+    out.push_str("    let body = if sep is .Some(idx) {\n")
+    out.push_str("        raw[idx + 4..raw.len()].clone()\n")
+    out.push_str("    } else {\n")
+    out.push_str("        \"\"\n")
+    out.push_str("    }\n")
+    out.push_str("    let lines = header_block.lines()\n")
+    out.push_str("    if lines.is_empty() {\n")
+    out.push_str("        return http_response(\"400 Bad Request\", \"text/plain; charset=utf-8\", \"Bad Request\\n\")\n")
+    out.push_str("    }\n")
+    out.push_str("    let parts = lines[0].trim().split(\" \")\n")
+    out.push_str("    if parts.len() < 2 {\n")
+    out.push_str("        return http_response(\"400 Bad Request\", \"text/plain; charset=utf-8\", \"Bad Request\\n\")\n")
+    out.push_str("    }\n")
+    out.push_str("    handle_request(parts[0], parts[1], body)?\n")
+    out.push_str("}\n\n")
+    out.push_str("priv fn serve_http(port: u16) needs { std.sys.Net, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {\n")
+    out.push_str("    let addr = std.sys.SocketAddr.localhost(port)\n")
+    out.push_str("    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?\n")
+    out.push_str("    defer std.sys.Net.close_quiet(move listener)\n")
+    out.push_str("    std.sys.Stdio.write_out(\"")
+    out.push_str(pkg_name)
+    out.push_str(r#" listening on http://127.0.0.1:${port}\n")?"#)
+    out.push_str("\n\n")
+    out.push_str("    while true {\n")
+    out.push_str("        let conn = std.sys.Net.accept(listener)?\n")
+    out.push_str("        defer std.sys.Net.close_quiet(move conn)\n")
+    out.push_str("        let req_buf = std.bytes.Bytes.with_capacity(4096)\n")
+    out.push_str("        let _ = std.sys.Net.recv_upto(conn, mut req_buf, 65536)?\n")
+    out.push_str("        let resp = try {\n")
+    out.push_str("            let raw = req_buf.to_str()?\n")
+    out.push_str("            handle_raw_http(raw)?\n")
+    out.push_str("        } catch {\n")
+    out.push_str("            std.Malformed { .. } => \"HTTP/1.1 500 Internal Server Error\\r\\nContent-Length: 0\\r\\n\\r\\n\"\n")
+    out.push_str("            std.sys.IoError { .. } => \"HTTP/1.1 500 Internal Server Error\\r\\nContent-Length: 0\\r\\n\\r\\n\"\n")
+    out.push_str("        }\n")
+    out.push_str("        std.sys.Net.send(conn, std.bytes.of_str(resp))?\n")
+    out.push_str("    }\n")
+    out.push_str("}\n\n")
+    out.push_str("pub fn main() -> u8 {\n")
+    out.push_str("    provide { std.sys.Host } {\n")
+    out.push_str("        try {\n")
+    out.push_str("            serve_http(8080)?\n")
+    out.push_str("            0\n")
+    out.push_str("        } catch {\n")
+    out.push_str("            std.sys.IoError { kind, path } => {\n")
+    out.push_str("                std.sys.Stdio.eprintln(\"")
+    out.push_str(pkg_name)
+    out.push_str(r#" error (${kind}): ${path}")"#)
+    out.push_str("\n")
+    out.push_str("                1\n")
+    out.push_str("            }\n")
+    out.push_str("        }\n")
+    out.push_str("    }\n")
+    out.push_str("}\n")
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn render_app_tests_blood(pkg_name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024)
+    out.push_str("namespace ")
+    out.push_str(pkg_name)
+    out.push_str("\n\n")
+    out.push_str("test \"GET / renders HTML5 layout with fixed clock and HTMX counter\" {\n")
+    out.push_str("    provide { std.sys.Clock.Fixed } {\n")
+    out.push_str("        let resp = handle_request(\"GET\", \"/\", \"\")?\n")
+    out.push_str("        assert resp.starts_with(\"HTTP/1.1 200 OK\\r\\n\")\n")
+    out.push_str("        assert resp.contains(\"<!DOCTYPE html>\")\n")
+    out.push_str("        assert resp.contains(\"<title>")
+    out.push_str(pkg_name)
+    out.push_str("</title>\")\n")
+    out.push_str("        assert resp.contains(\"<time class=\\\"server-clock\\\">0</time>\")\n")
+    out.push_str("        assert resp.contains(\"hx-post=\\\"/increment\\\"\")\n")
+    out.push_str("        assert resp.contains(\"Count: <strong>0</strong>\")\n")
+    out.push_str("    }\n")
+    out.push_str("}\n\n")
+    out.push_str("test \"POST /increment returns incremented HTMX counter partial\" {\n")
+    out.push_str("    provide { std.sys.Clock.Fixed } {\n")
+    out.push_str("        let resp = handle_request(\"POST\", \"/increment\", \"count=41\")?\n")
+    out.push_str("        assert resp.starts_with(\"HTTP/1.1 200 OK\\r\\n\")\n")
+    out.push_str("        assert !resp.contains(\"<!DOCTYPE html>\")\n")
+    out.push_str("        assert resp.contains(\"Count: <strong>42</strong>\")\n")
+    out.push_str("        assert resp.contains(\"value=\\\"42\\\"\")\n")
+    out.push_str("    }\n")
+    out.push_str("}\n")
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+/// Scaffolds a runnable Blood + HTMX + `btempl` starter project in `dir` named `pkg_name`.
+/// Validates `pkg_name`, refuses to overwrite an existing `package.blood`, creates `dir` and
+/// `${dir}/templates`, and writes `package.blood`, `templates/layout.btempl`,
+/// `templates/index.btempl`, `main.blood`, and `app_tests.blood`.
+pub fn scaffold_project(dir: str, pkg_name: str) -> InitResult needs { std.sys.Fs } fails { std.sys.IoError, InitError } {
+    if !is_valid_pkg_name(pkg_name) {
+        fail InitError {
+            message: "invalid package name '${pkg_name}': must be non-empty ASCII letters, digits, or '_', starting with a letter or '_'",
+        }
+    }
+
+    let pkg_path = join_project_path(dir, "package.blood")
+    if std.sys.Fs.exists(pkg_path)? {
+        fail InitError {
+            message: "refusing to overwrite existing '${pkg_path}'",
+        }
+    }
+
+    let templates_dir = join_project_path(dir, "templates")
+    if dir != "." && !dir.is_empty() {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+    std.sys.Fs.make_dir_all(templates_dir)?
+
+    let layout_path = join_project_path(dir, "templates/layout.btempl")
+    let index_path = join_project_path(dir, "templates/index.btempl")
+    let main_path = join_project_path(dir, "main.blood")
+    let tests_path = join_project_path(dir, "app_tests.blood")
+
+    std.sys.write_text(pkg_path, render_package_blood(pkg_name))?
+    std.sys.write_text(layout_path, render_layout_btempl(pkg_name))?
+    std.sys.write_text(index_path, render_index_btempl(pkg_name))?
+    std.sys.write_text(main_path, render_main_blood(pkg_name))?
+    std.sys.write_text(tests_path, render_app_tests_blood(pkg_name))?
+
+    let files_created: Vec<str> = [
+        pkg_path,
+        layout_path,
+        index_path,
+        main_path,
+        tests_path,
+    ]
+
+    InitResult {
+        dir: dir.clone(),
+        pkg_name: pkg_name.clone(),
+        files_created,
+    }
+}

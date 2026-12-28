@@ -16,8 +16,18 @@ pub struct ProxyError {
 /// Path served by the proxy for Server-Sent Events live-reload notifications.
 pub const RELOAD_ENDPOINT: str = "/_btempl/reload"
 
-/// Lightweight browser SSE client script injected into proxied HTML responses.
-pub const RELOAD_SCRIPT: str = "<script>(function(){function connect(){var es=new EventSource(\"/_btempl/reload\");es.addEventListener(\"reload\",function(){window.location.reload();});es.onerror=function(){es.close();setTimeout(connect,1000);};}connect();})();</script>"
+/// Browser SSE client script injected into proxied HTML responses.
+/// Handles `reload`, Vite-style `error-overlay`, and `clear-error` SSE events.
+pub const RELOAD_SCRIPT: str = "<script>(function(){var OVERLAY_ID=\"btempl-error-overlay\";function removeOverlay(){var el=document.getElementById(OVERLAY_ID);if(el&&el.parentNode){el.parentNode.removeChild(el);}}function showOverlay(d){removeOverlay();var root=document.createElement(\"div\");root.id=OVERLAY_ID;root.setAttribute(\"style\",\"position:fixed;inset:0;z-index:2147483647;background:#0a0a0a;color:#f4f4f5;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;padding:24px;overflow:auto;box-sizing:border-box;\");var card=document.createElement(\"div\");card.setAttribute(\"style\",\"max-width:860px;margin:40px auto;border:1px solid #27272a;border-radius:8px;overflow:hidden;background:#141414;box-shadow:0 24px 60px rgba(0,0,0,0.65);\");var hdr=document.createElement(\"div\");hdr.setAttribute(\"style\",\"background:#e11d48;color:#ffffff;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;font-weight:700;font-size:14px;\");var title=document.createElement(\"span\");title.textContent=\"btempl compile error\";var btn=document.createElement(\"button\");btn.type=\"button\";btn.textContent=\"Dismiss\";btn.setAttribute(\"style\",\"background:rgba(0,0,0,0.25);color:#ffffff;border:1px solid rgba(255,255,255,0.35);border-radius:4px;padding:4px 10px;cursor:pointer;font-family:inherit;font-size:12px;\");btn.onclick=removeOverlay;hdr.appendChild(title);hdr.appendChild(btn);var body=document.createElement(\"div\");body.setAttribute(\"style\",\"padding:20px;\");var loc=document.createElement(\"div\");loc.setAttribute(\"style\",\"color:#fda4af;font-size:13px;margin-bottom:12px;\");loc.textContent=(d.path||\"\")+\":\"+(d.line||0)+\":\"+(d.col||0);var msg=document.createElement(\"pre\");msg.setAttribute(\"style\",\"margin:0;white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.6;color:#fafafa;font-family:inherit;\");msg.textContent=d.message||\"Template error\";body.appendChild(loc);body.appendChild(msg);card.appendChild(hdr);card.appendChild(body);root.appendChild(card);(document.body||document.documentElement).appendChild(root);}function connect(){var es=new EventSource(\"/_btempl/reload\");es.addEventListener(\"reload\",function(){removeOverlay();window.location.reload();});es.addEventListener(\"error-overlay\",function(e){try{showOverlay(JSON.parse(e.data));}catch(_){}});es.addEventListener(\"clear-error\",function(){removeOverlay();});es.onerror=function(){es.close();setTimeout(connect,1000);};}connect();})();</script>"
+
+/// Structured JSON payload broadcast over SSE for browser error overlay rendering.
+@derive(std.Eq, std.Show, std.Json)
+pub struct ErrorOverlayPayload {
+    pub path: str,
+    pub line: u64,
+    pub col: u64,
+    pub message: str,
+}
 
 /// Thread-safe reload generation tracker shared between the file watcher and the SSE proxy.
 pub struct ReloadHub {
@@ -174,6 +184,60 @@ pub fn format_sse_headers() -> str {
 /// Formats a single Server-Sent Events message frame.
 pub fn format_sse_event(event_name: str, data: str) -> str {
     "event: ${event_name}\ndata: ${data}\n\n"
+}
+
+/// Formats an SSE `error-overlay` event frame with a JSON-encoded `ErrorOverlayPayload`.
+pub fn format_sse_error_event(path: str, line: u64, col: u64, message: str) -> str {
+    let payload = ErrorOverlayPayload {
+        path: path.clone(),
+        line,
+        col,
+        message: message.clone(),
+    }
+    let json = std.json.encode(payload)
+    format_sse_event("error-overlay", json)
+}
+
+/// Scans `.btempl` files under `root` and returns the first parse or UTF-8 error as an
+/// `ErrorOverlayPayload`, or `.None` when all templates parse cleanly.
+pub fn find_first_parse_error(root: str) -> Option<ErrorOverlayPayload> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files = btempl_cli.generate.discover_btempl_files(root)?
+    for i in 0..files.len() {
+        let path = files[i]
+        let src_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_text(path)?)
+        } catch {
+            std.Malformed { .. } => {
+                return .Some(ErrorOverlayPayload {
+                    path: path.clone(),
+                    line: 1,
+                    col: 1,
+                    message: "invalid UTF-8",
+                })
+            }
+            _ => ?
+        }
+        let .Some(src) = src_opt else {
+            continue
+        }
+        let err_opt: Option<ErrorOverlayPayload> = try {
+            let _ = btempl_cli.parser.parse(path, src)?
+            .None
+        } catch {
+            btempl_cli.parser.ParseError { path: err_path, message, span } => {
+                .Some(ErrorOverlayPayload {
+                    path: err_path,
+                    line: span.start.line,
+                    col: span.start.col,
+                    message,
+                })
+            }
+        }
+        if err_opt is .Some(err) {
+            return .Some(err)
+        }
+    }
+    .None
 }
 
 /// Injects `RELOAD_SCRIPT` immediately before the last `</body>` tag (ASCII case-insensitive),
@@ -490,6 +554,7 @@ priv fn handle_client_live(
     move client_fd: std.os.Fd,
     target: ProxyTarget,
     hub: ReloadHub,
+    active_error_frame: Option<str>,
     mut sse_clients: Vec<std.os.Fd>,
 ) needs { std.sys.Net } {
     let req = std.bytes.Bytes.new()
@@ -524,6 +589,9 @@ priv fn handle_client_live(
             let payload = std.bytes.Bytes.new()
             payload.push_str(format_sse_headers())
             payload.push_str(format_sse_event("connected", "${hub.current()}"))
+            if active_error_frame is .Some(err_frame) {
+                payload.push_str(err_frame)
+            }
             let sent_ok = try {
                 std.sys.Net.send(client_fd, payload.view_of())?
                 true
@@ -557,8 +625,9 @@ priv fn handle_client_live(
 
 /// Runs a non-blocking `.btempl` file watcher alongside the HTTP + SSE live-reload proxy.
 /// Polls `watch_root` every 250ms, regenerates modified templates, and bumps a `ReloadHub`
-/// generation counter while serving incoming HTTP requests (with injected reload scripts)
-/// and pushing `event: reload\ndata: <gen>\n\n` frames to all connected SSE clients.
+/// generation counter while serving incoming HTTP requests (with injected reload scripts),
+/// pushing `event: error-overlay` frames when parse errors occur, and pushing `event: reload`
+/// frames to all connected SSE clients when templates compile cleanly.
 pub fn serve_proxy_live(
     listen_port: u16,
     target: ProxyTarget,
@@ -571,6 +640,14 @@ pub fn serve_proxy_live(
     let initial = btempl_cli.generate.watch_poll_once(mut state, watch_root, gen_opts)?
     if initial.generated > 0 {
         let _ = hub.notify()
+    }
+    let active_error_frame: Option<str> = if initial.errors > 0 {
+        match find_first_parse_error(watch_root)? {
+            .Some(err) => .Some(format_sse_error_event(err.path, err.line, err.col, err.message))
+            .None => .None
+        }
+    } else {
+        .None
     }
     std.sys.Stdio.write_out("btempl watch: ${initial.generated} generated, ${initial.skipped} skipped, ${initial.errors} errors (watching ${watch_root})\n")?
 
@@ -602,7 +679,7 @@ pub fn serve_proxy_live(
 
         let did_work = match move accepted_opt {
             .Some(client) => {
-                handle_client_live(move client, target, hub, mut sse_clients)
+                handle_client_live(move client, target, hub, active_error_frame, mut sse_clients)
                 true
             }
             .None => false
@@ -611,11 +688,30 @@ pub fn serve_proxy_live(
         if idle_ticks >= 10 {
             idle_ticks = 0
             let poll = btempl_cli.generate.watch_poll_once(mut state, watch_root, gen_opts)?
-            if poll.generated > 0 {
+            if poll.errors > 0 {
+                std.sys.Stdio.write_out("btempl watch: ${poll.generated} generated, ${poll.skipped} skipped, ${poll.errors} errors\n")?
+                if find_first_parse_error(watch_root)? is .Some(err) {
+                    let frame = format_sse_error_event(err.path, err.line, err.col, err.message)
+                    let changed = match active_error_frame {
+                        .Some(prev) => prev != frame
+                        .None => true
+                    }
+                    if changed {
+                        active_error_frame = .Some(frame.clone())
+                        let frame_bytes = std.bytes.of_str(frame)
+                        broadcast_sse_event(mut sse_clients, frame_bytes.view_of())
+                        did_work = true
+                    }
+                }
+            } else if poll.generated > 0 {
+                active_error_frame = .None
                 let gen = hub.notify()
                 std.sys.Stdio.write_out("btempl watch: ${poll.generated} generated, ${poll.skipped} skipped, ${poll.errors} errors (reload #${gen})\n")?
-            } else if poll.errors > 0 {
-                std.sys.Stdio.write_out("btempl watch: ${poll.generated} generated, ${poll.skipped} skipped, ${poll.errors} errors\n")?
+            } else if active_error_frame.is_some() {
+                active_error_frame = .None
+                let clear_bytes = std.bytes.of_str(format_sse_event("clear-error", "ok"))
+                broadcast_sse_event(mut sse_clients, clear_bytes.view_of())
+                did_work = true
             }
         }
 

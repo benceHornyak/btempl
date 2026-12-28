@@ -93,6 +93,50 @@ test "cli: parse_args subcommands and flags" {
         blood_cmd: "blood",
     }
 
+    let init_default = parse_args(["init"]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert init_default == .Init {
+        dir: ".",
+        name: "my_app",
+    }
+
+    let init_dir = parse_args(["init", "apps/hello-world"]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert init_dir == .Init {
+        dir: "apps/hello-world",
+        name: "hello_world",
+    }
+
+    let init_named = parse_args(["init", "my_site", "--name=custom_app"]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert init_named == .Init {
+        dir: "my_site",
+        name: "custom_app",
+    }
+
+    let init_named_space = parse_args(["init", "--name", "demo_pkg", "out_dir"]) catch {
+        CliError { .. } => {
+            assert false
+            .Help
+        }
+    }
+    assert init_named_space == .Init {
+        dir: "out_dir",
+        name: "demo_pkg",
+    }
+
     assert (parse_args(["version"]) catch { CliError { .. } => .Help }) == .Version
     assert (parse_args(["--version"]) catch { CliError { .. } => .Help }) == .Version
     assert (parse_args(["-V"]) catch { CliError { .. } => .Help }) == .Version
@@ -109,6 +153,10 @@ test "cli: parse_args rejects invalid commands and flags" {
         ["generate", "--proxy-port=99999"],
         ["generate", "--proxy-port=notaport"],
         ["fmt", "--unknown-flag"],
+        ["init", "--unknown-flag"],
+        ["init", "--name="],
+        ["init", "--name"],
+        ["init", "dir1", "dir2"],
         ["lsp", "--bad"],
     ]
 
@@ -309,5 +357,127 @@ test "cli: watch_poll_once + ReloadHub emits SSE reload event on template edits"
             let _ = hub.notify()
         }
         assert hub.poll_reload_event(seen) == .Some((2, "event: reload\ndata: 2\n\n"))
+    }
+}
+
+// ============================================================================
+// 7. `btempl init` project scaffolder integration tests
+// ============================================================================
+
+test "cli: btempl init creates all 5 files, refuses double-init, and compiles templates cleanly" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let res = btempl_cli.init.scaffold_project("starter_app", "starter_app") catch {
+            btempl_cli.init.InitError { .. } => {
+                assert false
+                btempl_cli.init.InitResult { dir: "", pkg_name: "", files_created: [] }
+            }
+            _ => ?
+        }
+
+        assert res.dir == "starter_app"
+        assert res.pkg_name == "starter_app"
+        assert res.files_created.len() == 5
+
+        let expected_files: Vec<str> = [
+            "starter_app/package.blood",
+            "starter_app/templates/layout.btempl",
+            "starter_app/templates/index.btempl",
+            "starter_app/main.blood",
+            "starter_app/app_tests.blood",
+        ]
+        for i in 0..expected_files.len() {
+            assert std.sys.Fs.exists(expected_files[i])?
+        }
+
+        let pkg_src = std.sys.Fs.read_text("starter_app/package.blood")?
+        assert pkg_src.contains("name: \"starter_app\"")
+        assert pkg_src.contains("Dep { name: \"btempl\" }")
+        assert pkg_src.contains("caps: [.Net, .Stdio, .Clock]")
+
+        let main_src = std.sys.Fs.read_text("starter_app/main.blood")?
+        assert main_src.contains("namespace starter_app")
+        assert main_src.contains("IndexPage(")
+        assert main_src.contains("btempl.Writer")
+
+        let tests_src = std.sys.Fs.read_text("starter_app/app_tests.blood")?
+        assert tests_src.contains("std.sys.Clock.Fixed")
+
+        // Every scaffolded .btempl template must parse and compile cleanly via compile_source.
+        let layout_path = "starter_app/templates/layout.btempl"
+        let layout_src = std.sys.Fs.read_text(layout_path)?
+        let layout_gen = btempl_cli.codegen.compile_source(layout_path, layout_src) catch {
+            btempl_cli.parser.ParseError { .. } => {
+                assert false
+                btempl_cli.codegen.GeneratedFile {
+                    code: "",
+                    source_map: btempl_cli.sourcemap.SourceMap.new("", ""),
+                }
+            }
+        }
+        assert layout_gen.code.contains("pub fn Layout(")
+        assert layout_gen.code.contains("needs { std.sys.Clock }")
+        assert layout_gen.code.contains("children(mut w)?")
+
+        let index_path = "starter_app/templates/index.btempl"
+        let index_src = std.sys.Fs.read_text(index_path)?
+        let index_gen = btempl_cli.codegen.compile_source(index_path, index_src) catch {
+            btempl_cli.parser.ParseError { .. } => {
+                assert false
+                btempl_cli.codegen.GeneratedFile {
+                    code: "",
+                    source_map: btempl_cli.sourcemap.SourceMap.new("", ""),
+                }
+            }
+        }
+        assert index_gen.code.contains("pub fn IndexPage(")
+        assert index_gen.code.contains("Layout(mut w, title,")
+        assert index_gen.code.contains("CounterPartial(mut w, count)?")
+
+        // Double-init must refuse to overwrite existing package.blood.
+        let double_failed = try {
+            let _ = btempl_cli.init.scaffold_project("starter_app", "starter_app")?
+            false
+        } catch {
+            btempl_cli.init.InitError { .. } => true
+            _ => ?
+        }
+        assert double_failed
+    }
+}
+
+test "cli: btempl init rejects invalid package names" {
+    provide { std.sys.MemFs } {
+        let bad_names: Vec<str> = ["", "123app", "my-app", "bad name", "app!"]
+        for i in 0..bad_names.len() {
+            let failed = try {
+                let _ = btempl_cli.init.scaffold_project("bad_dir", bad_names[i])?
+                false
+            } catch {
+                btempl_cli.init.InitError { .. } => true
+                _ => ?
+            }
+            assert failed
+        }
+    }
+}
+
+test "cli: run_command dispatches Init and returns 1 on double-init" {
+    provide { std.sys.MemFs, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Clock.Fixed, std.sys.SystemProcess } {
+        let cmd = parse_args(["init", "cmd_app", "--name=cmd_pkg"]) catch {
+            CliError { .. } => {
+                assert false
+                .Help
+            }
+        }
+        let rc1 = run_command(cmd)?
+        assert rc1 == 0
+        assert std.sys.Fs.exists("cmd_app/package.blood")?
+        assert std.sys.Fs.exists("cmd_app/templates/layout.btempl")?
+        assert std.sys.Fs.exists("cmd_app/templates/index.btempl")?
+        assert std.sys.Fs.exists("cmd_app/main.blood")?
+        assert std.sys.Fs.exists("cmd_app/app_tests.blood")?
+
+        let rc2 = run_command(cmd)?
+        assert rc2 == 1
     }
 }

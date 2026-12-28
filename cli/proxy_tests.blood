@@ -188,3 +188,69 @@ test "ReloadHub propagates notifications across concurrent tasks" {
         assert hub.poll_reload_event(0) == .Some((2, "event: reload\ndata: 2\n\n"))
     }
 }
+
+test "format_sse_error_event encodes ErrorOverlayPayload JSON in SSE frame" {
+    let frame = format_sse_error_event(
+        "templates/index.btempl",
+        12,
+        7,
+        "unexpected closing tag </div> for \"<span>\"",
+    )
+    assert frame.starts_with("event: error-overlay\ndata: ")
+    assert frame.ends_with("\n\n")
+
+    let prefix = "event: error-overlay\ndata: "
+    let json_str = frame[prefix.len()..frame.len() - 2].clone()
+    let decoded = std.json.decode<ErrorOverlayPayload>(json_str) catch {
+        std.json.Bad { .. } => {
+            assert false
+            ErrorOverlayPayload { path: "", line: 0, col: 0, message: "" }
+        }
+    }
+    assert decoded == ErrorOverlayPayload {
+        path: "templates/index.btempl",
+        line: 12,
+        col: 7,
+        message: "unexpected closing tag </div> for \"<span>\"",
+    }
+}
+
+test "RELOAD_SCRIPT includes XSS-safe Blood error-overlay and clear-error listeners" {
+    assert RELOAD_SCRIPT.contains("addEventListener(\"reload\"")
+    assert RELOAD_SCRIPT.contains("addEventListener(\"error-overlay\"")
+    assert RELOAD_SCRIPT.contains("addEventListener(\"clear-error\"")
+    assert RELOAD_SCRIPT.contains("window.location.reload()")
+    assert RELOAD_SCRIPT.contains("#0a0a0a")
+    assert RELOAD_SCRIPT.contains("#e11d48")
+    assert RELOAD_SCRIPT.contains("textContent")
+    assert !RELOAD_SCRIPT.contains("innerHTML")
+    assert RELOAD_SCRIPT.contains("Dismiss")
+}
+
+test "find_first_parse_error locates broken template and clears once fixed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("overlay_app/templates")?
+        std.sys.write_text(
+            "overlay_app/templates/good.btempl",
+            "namespace overlay_app\n\npub templ Good() {\n    <p>ok</p>\n}\n",
+        )?
+        assert find_first_parse_error("overlay_app")? == .None
+
+        std.sys.write_text(
+            "overlay_app/templates/bad.btempl",
+            "namespace overlay_app\n\npub templ Bad() {\n    <div><span>oops</div>\n}\n",
+        )?
+        let err_opt = find_first_parse_error("overlay_app")?
+        let .Some(err) = err_opt else {
+            assert false
+            return
+        }
+        assert err.path == "overlay_app/templates/bad.btempl"
+        assert err.line >= 1
+        assert err.col >= 1
+        assert !err.message.is_empty()
+
+        let frame = format_sse_error_event(err.path, err.line, err.col, err.message)
+        assert frame.starts_with("event: error-overlay\ndata: ")
+    }
+}

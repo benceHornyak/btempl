@@ -23,6 +23,10 @@ pub enum Command {
         path: str,
         mode: FmtMode,
     },
+    Init {
+        dir: str,
+        name: str,
+    },
     Lsp {
         blood_cmd: str,
     },
@@ -133,6 +137,49 @@ priv fn parse_fmt_args(args: Vec<str>) -> Command fails { CliError } {
     }
 }
 
+priv fn parse_init_args(args: Vec<str>) -> Command fails { CliError } {
+    let dir = "."
+    let has_dir = false
+    let explicit_name: Option<str> = .None
+
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        if arg.starts_with("--name=") {
+            let val = arg[7..arg.len()].clone()
+            if val.is_empty() {
+                fail CliError { message: "--name requires a package name" }
+            }
+            explicit_name = .Some(val)
+        } else if arg == "--name" {
+            if i + 1 >= args.len() {
+                fail CliError { message: "--name requires a package name" }
+            }
+            i += 1
+            let val = args[i].clone()
+            if val.is_empty() {
+                fail CliError { message: "--name requires a package name" }
+            }
+            explicit_name = .Some(val)
+        } else if arg.starts_with("-") {
+            fail CliError { message: "unknown flag '${arg}' for init" }
+        } else if !has_dir {
+            dir = arg.clone()
+            has_dir = true
+        } else {
+            fail CliError { message: "unexpected argument '${arg}' for init" }
+        }
+        i += 1
+    }
+
+    let name = match explicit_name {
+        .Some(n) => n
+        .None => btempl_cli.init.derive_pkg_name(dir)
+    }
+
+    .Init { dir, name }
+}
+
 priv fn parse_lsp_args(args: Vec<str>) -> Command fails { CliError } {
     let blood_cmd = "blood"
 
@@ -171,6 +218,8 @@ pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
         parse_generate_args(args)?
     } else if sub == "fmt" {
         parse_fmt_args(args)?
+    } else if sub == "init" {
+        parse_init_args(args)?
     } else if sub == "lsp" {
         parse_lsp_args(args)?
     } else if sub == "version" || sub == "--version" || sub == "-V" {
@@ -189,6 +238,7 @@ pub fn usage_text() -> str {
         .concat("Usage:\n")
         .concat("  btempl generate [path] [--watch] [--proxy=<url>] [--proxy-port=<port>] [--source-map]\n")
         .concat("  btempl fmt [path] [--check] [--stdout]\n")
+        .concat("  btempl init [dir] [--name=<pkg>]\n")
         .concat("  btempl lsp [--blood-cmd=<cmd>]\n")
         .concat("  btempl version | --version | -V\n")
         .concat("  btempl help | --help | -h\n")
@@ -268,6 +318,27 @@ pub fn run_command(cmd: Command) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.
         }
         .Fmt { path, mode } => {
             run_fmt(path, mode)?
+        }
+        .Init { dir, name } => {
+            let res_opt: Option<btempl_cli.init.InitResult> = try {
+                .Some(btempl_cli.init.scaffold_project(dir, name)?)
+            } catch {
+                btempl_cli.init.InitError { message } => {
+                    std.sys.Stdio.eprintln("btempl init: ${message}")
+                    .None
+                }
+                _ => ?
+            }
+            match res_opt {
+                .Some(res) => {
+                    std.sys.Stdio.write_out("Initialized btempl project '${res.pkg_name}' in ${res.dir}\n")?
+                    for i in 0..res.files_created.len() {
+                        std.sys.Stdio.write_out("  created ${res.files_created[i]}\n")?
+                    }
+                    0
+                }
+                .None => 1
+            }
         }
         .Generate { path, watch, proxy_url, proxy_port, source_map } => {
             let opts = btempl_cli.generate.GenerateOptions {
