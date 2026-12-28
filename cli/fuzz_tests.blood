@@ -1,0 +1,1075 @@
+/// Deterministic seeded property and fuzz tests for the `btempl` lexer, parser,
+/// formatter, code generator, source map, and runtime XSS escapers.
+namespace btempl_cli.fuzz
+
+// ============================================================================
+// Shared deterministic RNG and byte/string helpers
+// ============================================================================
+
+priv fn pick(mut rng: std.rand.Rng, items: [str]) -> str {
+    let idx = rng.below(items.len())
+    items[idx].clone()
+}
+
+priv fn chance(mut rng: std.rand.Rng, num: u64, den: u64) -> bool {
+    rng.below(den) < num
+}
+
+priv fn pos(line: u64, col: u64) -> btempl_cli.ast.Position {
+    btempl_cli.ast.Position { offset: 0, line, col }
+}
+
+priv fn has_byte(s: str, target: u8) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_utf8_line_sep(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    while i + 2 < n {
+        if s.byte(i) == 0xE2 && s.byte(i + 1) == 0x80 && (s.byte(i + 2) == 0xA8 || s.byte(i + 2) == 0xA9) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn normalize_url_prefix(s: str) -> str {
+    let n = s.len()
+    let start: u64 = 0
+    while start < n && s.byte(start) <= 0x20 {
+        start += 1
+    }
+    let out = std.bytes.Bytes.with_capacity(n - start)
+    for i in start..n {
+        let ch = s.byte(i)
+        if ch >= 'A' && ch <= 'Z' {
+            out.push_byte(ch + 32)
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn random_case_ascii(mut rng: std.rand.Rng, s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 'a' && ch <= 'z' && chance(mut rng, 1, 2) {
+            out.push_byte(ch - 32)
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn push_messy_ws(mut rng: std.rand.Rng, mut b: std.bytes.Bytes) {
+    let kind = rng.below(5)
+    match kind {
+        0 => b.push_str(" ")
+        1 => b.push_str("   ")
+        2 => b.push_str("\t")
+        3 => b.push_str("\n  ")
+        _ => b.push_str("  \n\n    ")
+    }
+}
+
+// ============================================================================
+// 1. No-trap lexer & parser fuzz test
+// ============================================================================
+
+priv fn gen_fuzz_soup(mut rng: std.rand.Rng) -> str {
+    let fragments: [str] = [
+        "namespace fuzz.views\n",
+        "pub templ Page(title: str) {\n",
+        "templ Box<T>(mut x: T, move y: str) needs { web.Csrf } fails { AppErr } {\n",
+        "<!DOCTYPE html>",
+        "<!doctype html",
+        "<div>",
+        "</div>",
+        "<span class=\"a { x } b\" disabled checked?={ ok } { extra... }>",
+        "</span>",
+        "<br>",
+        "<hr />",
+        "<img src={ url } alt=\"pic\">",
+        "<input type=\"text\" disabled>",
+        "<svg class=\"ic\" />",
+        "<script>const x = \"$$a\" + '\\n' + a < b;</script>",
+        "<script>unclosed script $$ \\ \"",
+        "<style>.a { color: red; }</style>",
+        "<!-- comment -->",
+        "<!-- unclosed comment",
+        "// line comment\n",
+        "{ title }",
+        "{ \"nested \\\"quote\\\" $${inner}\" }",
+        "{ r\"raw { } \\\"\" }",
+        "{ \"\"\"triple\"\"\" }",
+        "{ children... }",
+        "@raw(snippet)",
+        "@raw(unclosed",
+        "@ui.Card(a, b) {\n<p>hi</p>\n}",
+        "@Badge(x)",
+        "if cond {\n",
+        "} else if other {\n",
+        "} else {\n",
+        "for item in items {\n",
+        "match state {\n.Some(v) => {\n",
+        ".None => <b>x</b>,\n",
+        "let x = \"hi $$y \\\\ \\\"\"\n",
+        "}\n",
+        "{",
+        "}",
+        "(",
+        ")",
+        "<",
+        ">",
+        "</",
+        "/>",
+        "\"",
+        "'",
+        "\"\"\"",
+        "r\"",
+        "$$",
+        "$$$$",
+        "$${",
+        "\\",
+        "\\\"",
+        "?=",
+        "=>",
+        "...",
+        "@",
+        "\n",
+        "\r\n",
+        "\t",
+        "   ",
+        "café",
+        "naïve—€",
+        "日本語テスト",
+        "🚀🔥✨",
+    ]
+    let count = 1 + rng.below(36)
+    let b = std.bytes.Bytes.with_capacity(count * 16)
+    for _ in 0..count {
+        if chance(mut rng, 1, 14) {
+            // Inject occasional control/null bytes inside valid UTF-8.
+            let ctrl: [u8] = [0x00, 0x01, 0x0b, 0x0c, 0x1f, 0x7f]
+            b.push_byte(ctrl[rng.below(ctrl.len())])
+        } else if chance(mut rng, 1, 14) {
+            // Inject U+2028 / U+2029 UTF-8 sequences.
+            b.push_byte(0xE2)
+            b.push_byte(0x80)
+            b.push_byte(if chance(mut rng, 1, 2) { 0xA8 } else { 0xA9 })
+        } else {
+            b.push_str(pick(mut rng, fragments))
+        }
+    }
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+priv fn mutate_btempl(mut rng: std.rand.Rng, base: str) -> str {
+    let cur = base.clone()
+    let mutations = 1 + rng.below(5)
+    let splices: [str] = [
+        "{",
+        "}",
+        "(",
+        ")",
+        "<",
+        ">",
+        "\"",
+        "'",
+        "\\",
+        "$$",
+        "$$$$",
+        "<!--",
+        "-->",
+        "<script>",
+        "</script>",
+        "\"\"\"",
+        "r\"",
+        "@raw(",
+        "@Comp(",
+        "templ ",
+        "if ",
+        "for ",
+        "match ",
+        "let ",
+        "é€🔥",
+        "\n",
+        "\r",
+    ]
+
+    for _ in 0..mutations {
+        let n = cur.len()
+        if n == 0 {
+            cur = pick(mut rng, splices)
+            continue
+        }
+        let op = rng.below(4)
+        let cut1 = cur.floor_char_boundary(rng.below(n + 1))
+        let cut2 = cur.floor_char_boundary(rng.below(n + 1))
+        let lo = if cut1 <= cut2 { cut1 } else { cut2 }
+        let hi = if cut1 <= cut2 { cut2 } else { cut1 }
+
+        let next = std.bytes.Bytes.with_capacity(n + 16)
+        match op {
+            0 => {
+                // Delete slice [lo..hi]
+                next.push_str(cur[0..lo])
+                next.push_str(cur[hi..n])
+            }
+            1 => {
+                // Insert hostile token at lo
+                next.push_str(cur[0..lo])
+                next.push_str(pick(mut rng, splices))
+                next.push_str(cur[lo..n])
+            }
+            2 => {
+                // Duplicate slice [lo..hi]
+                next.push_str(cur[0..hi])
+                next.push_str(cur[lo..hi])
+                next.push_str(cur[hi..n])
+            }
+            _ => {
+                // Truncate at lo
+                next.push_str(cur[0..lo])
+            }
+        }
+        cur = std.bytes.Bytes.into_str(move next) ?? ""
+    }
+    cur
+}
+
+priv fn assert_lexer_and_parser_no_trap(src: str) {
+    let lex_ok = try {
+        let toks = btempl_cli.lexer.tokenize(src)?
+        assert toks.len() >= 1
+        assert toks[toks.len() - 1].kind == .Eof
+        true
+    } catch {
+        btempl_cli.lexer.LexError { message, .. } => {
+            assert !message.is_empty()
+            false
+        }
+    }
+    let _ = lex_ok
+
+    let parse_ok = try {
+        let file = btempl_cli.parser.parse("fuzz.btempl", src)?
+        assert file.path == "fuzz.btempl"
+        true
+    } catch {
+        btempl_cli.parser.ParseError { path, message, .. } => {
+            assert path == "fuzz.btempl"
+            assert !message.is_empty()
+            false
+        }
+    }
+    let _ = parse_ok
+}
+
+test "fuzz: lexer and parser never trap on randomized and mutated inputs" (seed: u64, mut t: std.Tape) {
+    let rng = std.rand.seeded(seed ^ t.pick_any() ^ 0x517cc1b727220a95)
+
+    // 0) Direct tape-drawn arbitrary UTF-8 (enables VM coverage-guided mutation & shrinking)
+    let raw_utf8 = t.utf8(64)
+    assert_lexer_and_parser_no_trap(raw_utf8)
+
+    // 1) Randomized `.btempl` soup inputs
+    for _ in 0..3 {
+        let soup = gen_fuzz_soup(mut rng)
+        assert_lexer_and_parser_no_trap(soup)
+    }
+
+    // 2) Valid templates with random structural/delimiter mutations
+    for _ in 0..2 {
+        let valid = gen_valid_btempl_doc(mut rng, true)
+        let mutated = mutate_btempl(mut rng, valid)
+        assert_lexer_and_parser_no_trap(mutated)
+    }
+}
+
+// ============================================================================
+// 2. Formatter idempotence property test
+// ============================================================================
+
+priv fn gen_valid_attrs(mut rng: std.rand.Rng, mut b: std.bytes.Bytes) {
+    let count = rng.below(5)
+    let static_names: [str] = ["class", "data-role", "title", "aria-label"]
+    let static_vals: [str] = ["card", "btn primary", "hello-world", "42", "item_1"]
+    let expr_names: [str] = ["id", "href", "src", "data-id", "action"]
+    let expr_vals: [str] = ["item_id", "url", "user.name", "slug"]
+    let bool_names: [str] = ["disabled", "autofocus", "readonly", "hidden"]
+    let cond_names: [str] = ["checked", "disabled", "selected", "open"]
+    let cond_vals: [str] = ["is_active", "is_locked", "flag"]
+    let spread_vals: [str] = ["extra", "attrs"]
+
+    for _ in 0..count {
+        if chance(mut rng, 1, 2) {
+            b.push_str("  ")
+        } else {
+            b.push_str(" ")
+        }
+        let kind = rng.below(6)
+        match kind {
+            0 => {
+                // Static
+                b.push_str(pick(mut rng, static_names))
+                b.push_str("=\"")
+                b.push_str(pick(mut rng, static_vals))
+                b.push_byte('"')
+            }
+            1 => {
+                // Expr
+                b.push_str(pick(mut rng, expr_names))
+                b.push_str("={")
+                if chance(mut rng, 1, 2) { b.push_byte(' ') }
+                b.push_str(pick(mut rng, expr_vals))
+                if chance(mut rng, 1, 2) { b.push_byte(' ') }
+                b.push_byte('}')
+            }
+            2 => {
+                // Mixed
+                b.push_str(pick(mut rng, static_names))
+                b.push_str("=\"prefix {")
+                b.push_str(pick(mut rng, expr_vals))
+                b.push_str("} suffix\"")
+            }
+            3 => {
+                // Bool
+                b.push_str(pick(mut rng, bool_names))
+            }
+            4 => {
+                // CondBool
+                b.push_str(pick(mut rng, cond_names))
+                b.push_str("?={")
+                b.push_str(pick(mut rng, cond_vals))
+                b.push_byte('}')
+            }
+            _ => {
+                // Spread
+                b.push_str("{")
+                b.push_str(pick(mut rng, spread_vals))
+                b.push_str("...}")
+            }
+        }
+    }
+}
+
+priv fn gen_valid_body_nodes(mut rng: std.rand.Rng, mut b: std.bytes.Bytes, depth: u64) {
+    let count = 1 + rng.below(4)
+    let block_tags: [str] = ["div", "section", "main", "p", "article", "ul", "li", "header"]
+    let inline_tags: [str] = ["span", "strong", "em", "code", "a"]
+    let void_tags: [str] = ["br", "hr", "img", "input", "meta", "link"]
+    let exprs: [str] = ["title", "user.name", "items.len()", "slug", "item"]
+    let texts: [str] = ["Hello world", "Status ok", "Welcome back", "Count ready", "Alpha Beta"]
+
+    for _ in 0..count {
+        let max_choice: u64 = if depth >= 2 { 9 } else { 15 }
+        let choice = rng.below(max_choice)
+        match choice {
+            0 => {
+                // Plain text
+                b.push_str(pick(mut rng, texts))
+                b.push_byte('\n')
+            }
+            1 => {
+                // Expr
+                b.push_str("{")
+                if chance(mut rng, 1, 2) { b.push_byte(' ') }
+                b.push_str(pick(mut rng, exprs))
+                b.push_str("}\n")
+            }
+            2 => {
+                // RawExpr
+                b.push_str("@raw( ")
+                b.push_str(pick(mut rng, exprs))
+                b.push_str(" )\n")
+            }
+            3 => {
+                // ChildrenSlot
+                b.push_str("{children...}\n")
+            }
+            4 => {
+                // Void element
+                let tag = pick(mut rng, void_tags)
+                b.push_byte('<')
+                b.push_str(tag)
+                gen_valid_attrs(mut rng, mut b)
+                if chance(mut rng, 1, 2) {
+                    b.push_str(" />\n")
+                } else {
+                    b.push_str(">\n")
+                }
+            }
+            5 => {
+                // Self-closing non-void element
+                b.push_str("<svg")
+                gen_valid_attrs(mut rng, mut b)
+                b.push_str(" />\n")
+            }
+            6 => {
+                // Comment (single-line or multi-line)
+                if chance(mut rng, 1, 2) {
+                    b.push_str("<!--   note ")
+                    b.push_str(pick(mut rng, texts))
+                    b.push_str("   -->\n")
+                } else {
+                    b.push_str("<!--\n  line one\n    line two\n-->\n")
+                }
+            }
+            7 => {
+                // Inline element with mixed content
+                let tag = pick(mut rng, inline_tags)
+                b.push_byte('<')
+                b.push_str(tag)
+                gen_valid_attrs(mut rng, mut b)
+                b.push_byte('>')
+                b.push_str(pick(mut rng, texts))
+                if chance(mut rng, 1, 2) {
+                    b.push_str(" {")
+                    b.push_str(pick(mut rng, exprs))
+                    b.push_str("}")
+                }
+                b.push_str("</")
+                b.push_str(tag)
+                b.push_str(">\n")
+            }
+            8 => {
+                // Raw text element (<script> or <style>)
+                if chance(mut rng, 1, 2) {
+                    b.push_str("<script>const n = 1;</script>\n")
+                } else {
+                    b.push_str("<style>\n  .box {\n    color: red;\n  }\n</style>\n")
+                }
+            }
+            9 => {
+                // LetStmt
+                b.push_str("let tmp = \"ok\"")
+                if chance(mut rng, 1, 2) { b.push_byte(';') }
+                b.push_byte('\n')
+            }
+            10 => {
+                // Component call without or with block
+                let comps: [str] = ["Badge", "ui.Card", "Header"]
+                b.push_byte('@')
+                b.push_str(pick(mut rng, comps))
+                b.push_str("( ")
+                b.push_str(pick(mut rng, exprs))
+                b.push_str(" )")
+                if chance(mut rng, 1, 2) {
+                    b.push_str(" {\n")
+                    gen_valid_body_nodes(mut rng, mut b, depth + 1)
+                    b.push_str("}\n")
+                } else {
+                    b.push_byte('\n')
+                }
+            }
+            11 => {
+                // Nested block element
+                let tag = pick(mut rng, block_tags)
+                b.push_byte('<')
+                b.push_str(tag)
+                gen_valid_attrs(mut rng, mut b)
+                b.push_str(">\n")
+                gen_valid_body_nodes(mut rng, mut b, depth + 1)
+                b.push_str("</")
+                b.push_str(tag)
+                b.push_str(">\n")
+            }
+            12 => {
+                // If / else if / else
+                b.push_str("if is_active {\n")
+                gen_valid_body_nodes(mut rng, mut b, depth + 1)
+                if chance(mut rng, 1, 2) {
+                    b.push_str("} else if is_locked {\n")
+                    gen_valid_body_nodes(mut rng, mut b, depth + 1)
+                }
+                if chance(mut rng, 1, 2) {
+                    b.push_str("} else {\n")
+                    gen_valid_body_nodes(mut rng, mut b, depth + 1)
+                }
+                b.push_str("}\n")
+            }
+            13 => {
+                // ForStmt
+                b.push_str("for item in items {\n")
+                gen_valid_body_nodes(mut rng, mut b, depth + 1)
+                b.push_str("}\n")
+            }
+            _ => {
+                // MatchStmt
+                b.push_str("match state {\n")
+                if chance(mut rng, 1, 2) {
+                    b.push_str(".Some(v) => <span>{ v }</span>,\n")
+                } else {
+                    b.push_str(".Some(v) => {\n")
+                    gen_valid_body_nodes(mut rng, mut b, depth + 1)
+                    b.push_str("}\n")
+                }
+                b.push_str(".None => {\n")
+                gen_valid_body_nodes(mut rng, mut b, depth + 1)
+                b.push_str("}\n")
+                b.push_str("}\n")
+            }
+        }
+    }
+}
+
+priv fn gen_valid_btempl_doc(mut rng: std.rand.Rng, allow_generic: bool) -> str {
+    let b = std.bytes.Bytes.new()
+
+    // Optional top-level Blood passthrough
+    if chance(mut rng, 3, 4) {
+        if chance(mut rng, 1, 2) { b.push_str("  \n\n") }
+        b.push_str("namespace demo.views   \n\n")
+        if chance(mut rng, 1, 2) {
+            b.push_str("pub struct User {\n    pub name: str,\n}\n\n\n")
+        }
+        if chance(mut rng, 1, 2) {
+            b.push_str("pub fn helper(x: str) -> str {   \n    x\n}\n\n")
+        }
+    }
+
+    let templ_count = 1 + rng.below(2)
+    let names: [str] = ["Page", "Card", "Layout", "Widget", "Panel"]
+    let param_pool: [str] = [
+        "title: str",
+        "user: User",
+        "mut items: Vec<str>",
+        "move slug: str",
+        "url: str",
+        "is_active: bool",
+        "is_locked: bool",
+        "extra: btempl.Attrs",
+    ]
+    let needs_pool: [str] = ["web.Csrf", "std.sys.Clock", "std.sys.Fs"]
+    let fails_pool: [str] = ["AppError", "std.sys.IoError", "NotFound"]
+
+    for t in 0..templ_count {
+        if t > 0 {
+            push_messy_ws(mut rng, mut b)
+        }
+        if chance(mut rng, 1, 2) {
+            b.push_str("pub ")
+            if chance(mut rng, 1, 2) { b.push_str("  ") }
+        }
+        b.push_str("templ ")
+        b.push_str(names[(t + rng.below(names.len())) % names.len()])
+        if allow_generic && chance(mut rng, 1, 3) {
+            if chance(mut rng, 1, 2) {
+                b.push_str("<T>")
+            } else {
+                b.push_str("<T, U>")
+            }
+        }
+        b.push_byte('(')
+        let pcount = rng.below(5)
+        for p in 0..pcount {
+            if p > 0 { b.push_str(" , ") }
+            b.push_str(param_pool[(p + rng.below(param_pool.len())) % param_pool.len()])
+        }
+        b.push_byte(')')
+
+        let has_needs = chance(mut rng, 1, 2)
+        let has_fails = chance(mut rng, 1, 2)
+        let swap_clauses = chance(mut rng, 1, 2)
+
+        if swap_clauses && has_fails {
+            b.push_str(" fails { ")
+            b.push_str(pick(mut rng, fails_pool))
+            if chance(mut rng, 1, 2) {
+                b.push_str(" , ")
+                b.push_str(pick(mut rng, fails_pool))
+            }
+            b.push_str(" }")
+        }
+        if has_needs {
+            b.push_str(" needs { ")
+            b.push_str(pick(mut rng, needs_pool))
+            if chance(mut rng, 1, 2) {
+                b.push_str(" , ")
+                b.push_str(pick(mut rng, needs_pool))
+            }
+            b.push_str(" }")
+        }
+        if !swap_clauses && has_fails {
+            b.push_str(" fails { ")
+            b.push_str(pick(mut rng, fails_pool))
+            b.push_str(" }")
+        }
+
+        b.push_str(" {\n")
+        if chance(mut rng, 1, 2) {
+            b.push_str("<!doctype html>\n")
+        }
+        gen_valid_body_nodes(mut rng, mut b, 0)
+        b.push_str("}\n")
+    }
+
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+test "fuzz: formatter idempotence on randomized valid btempl documents" (seed: u64, mut t: std.Tape) {
+    let rng = std.rand.seeded(seed ^ t.pick_any() ^ 0x9e3779b97f4a7c15)
+
+    for _ in 0..3 {
+        let src = gen_valid_btempl_doc(mut rng, true)
+        let fmt1 = btempl_cli.fmt.format_source("views/fuzz_fmt.btempl", src)?
+        let fmt2 = btempl_cli.fmt.format_source("views/fuzz_fmt.btempl", fmt1)?
+        assert fmt2 == fmt1
+    }
+}
+
+// ============================================================================
+// 3. Codegen string-escape & SourceMap safety property test
+// ============================================================================
+
+priv fn gen_tricky_text_chunk(mut rng: std.rand.Rng, allow_angle: bool) -> str {
+    let safe_pieces: [str] = [
+        "$$",
+        "$$$$",
+        "$$$$$$",
+        "$$price",
+        "$${expr}",
+        "$$100.00",
+        "\"",
+        "'",
+        "\\",
+        "\\\\",
+        "\\\"",
+        "\\n",
+        "\t",
+        "\n",
+        "\r",
+        "hello",
+        "café—€",
+        "🔥",
+        "a=b&c=d",
+    ]
+    let angle_pieces: [str] = [
+        "<script>",
+        "<div class=\"x\">",
+        "a < b && c > d",
+        "\"<script>alert('$$x')</script\"",
+    ]
+    let count = 1 + rng.below(10)
+    let b = std.bytes.Bytes.with_capacity(count * 8)
+    for _ in 0..count {
+        if allow_angle && chance(mut rng, 1, 3) {
+            b.push_str(pick(mut rng, angle_pieces))
+        } else {
+            b.push_str(pick(mut rng, safe_pieces))
+        }
+    }
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+priv fn gen_codegen_test_doc(mut rng: std.rand.Rng) -> str {
+    let b = std.bytes.Bytes.new()
+
+    if chance(mut rng, 3, 4) {
+        b.push_str("namespace views.fuzz\n\n")
+        b.push_str("pub struct Item {\n    pub name: str,\n}\n\n")
+    }
+
+    let templ_count = 1 + rng.below(2)
+    let names: [str] = ["RenderOne", "RenderTwo", "CardView"]
+    for t in 0..templ_count {
+        if t > 0 { b.push_byte('\n') }
+        b.push_str("pub templ ")
+        b.push_str(names[t % names.len()])
+        b.push_str("(title: str, url: str, ok: bool, items: Vec<Item>, attrs: btempl.Attrs)")
+        if chance(mut rng, 1, 2) {
+            b.push_str(" needs { web.Csrf }")
+        }
+        if chance(mut rng, 1, 2) {
+            b.push_str(" fails { AppErr }")
+        }
+        b.push_str(" {\n")
+        b.push_str("    <!DOCTYPE html>\n")
+
+        // Static text inside normal elements (no raw '<' or '{' / '}')
+        let p_text = gen_tricky_text_chunk(mut rng, false)
+        // Strip '{' and '}' from normal text so parser treats it purely as static text.
+        let clean_text = p_text.replace("{", "(").replace("}", ")")
+        b.push_str("    <div class=\"box\" data-x=\"a$$b\\c'd\">\n")
+        b.push_str("        <p>")
+        b.push_str(clean_text)
+        b.push_str("</p>\n")
+
+        // Comment with <script>, $, quotes, backslashes (avoiding "-->")
+        let cmt = gen_tricky_text_chunk(mut rng, true).replace("-->", "-- >")
+        b.push_str("        <!-- ")
+        b.push_str(cmt)
+        b.push_str(" -->\n")
+
+        // Raw <script> containing <script>, $, quotes, backslashes, newlines (avoiding "</script>")
+        let js = gen_tricky_text_chunk(mut rng, true).replace("</script", "<\\/script")
+        b.push_str("        <script>")
+        b.push_str(js)
+        b.push_str("</script>\n")
+
+        // Dynamic expressions, URL/attr escaping, cond-bool, spread, control flow
+        b.push_str("        let label = title\n")
+        b.push_str("        <a href={ url } class=\"k { label }\" disabled?={ ok } { attrs... }>{ title }</a>\n")
+        b.push_str("        if ok {\n")
+        b.push_str("            <span>{ label }</span>\n")
+        b.push_str("        } else {\n")
+        b.push_str("            @Badge(title)\n")
+        b.push_str("        }\n")
+        b.push_str("        for it in items {\n")
+        b.push_str("            <li>{ it.name }</li>\n")
+        b.push_str("        }\n")
+        if chance(mut rng, 1, 2) {
+            b.push_str("        { children... }\n")
+        }
+        b.push_str("    </div>\n")
+        b.push_str("}\n")
+    }
+
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+/// Verifies every `w.write_str("...")` literal in `code` has balanced quotes,
+/// valid backslash escapes, no raw control chars, and no unescaped single `$`.
+priv fn assert_valid_write_str_literals(code: str) {
+    let lines = code.split("\n")
+    let checked_count: u64 = 0
+    let needle = "w.write_str(\""
+
+    for line in lines {
+        let search_from: u64 = 0
+        loop {
+            let found: Option<u64> = try {
+                .Some(line.find_from(needle, search_from)?)
+            } catch {
+                NotFound { .. } => .None
+            }
+            let .Some(idx) = found else {
+                break
+            }
+
+            checked_count += 1
+            let i = idx + needle.len()
+            let n = line.len()
+            let closed = false
+
+            while i < n {
+                let ch = line.byte(i)
+                if ch == '"' {
+                    closed = true
+                    i += 1
+                    break
+                } else if ch == '\\' {
+                    assert i + 1 < n
+                    let esc = line.byte(i + 1)
+                    assert esc == '\\' || esc == '"' || esc == 'n' || esc == 'r' || esc == 't'
+                    i += 2
+                } else if ch == '$' {
+                    // Blood interpolates single `$` inside `"..."`; static strings MUST emit `$$`.
+                    assert i + 1 < n
+                    assert line.byte(i + 1) == '$'
+                    i += 2
+                } else {
+                    assert ch != '\r' && ch != '\n' && ch != '\t'
+                    i += 1
+                }
+            }
+
+            assert closed
+            assert i + 2 <= n
+            assert line.byte(i) == ')' && line.byte(i + 1) == '?'
+            search_from = i + 2
+        }
+    }
+
+    assert checked_count > 0
+}
+
+priv fn has_src_collision(sm: btempl_cli.sourcemap.SourceMap, idx: u64, line: u64, col: u64) -> bool {
+    for j in 0..sm.mappings.len() {
+        if j == idx { continue }
+        let other = sm.mappings[j]
+        if other.src_line == line && col >= other.src_col && col - other.src_col <= other.length {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_gen_collision(sm: btempl_cli.sourcemap.SourceMap, idx: u64, line: u64, col: u64) -> bool {
+    for j in 0..sm.mappings.len() {
+        if j == idx { continue }
+        let other = sm.mappings[j]
+        if other.gen_line == line && col >= other.gen_col && col - other.gen_col <= other.length {
+            return true
+        }
+    }
+    false
+}
+
+test "fuzz: codegen string escaping prevents unescaped dollar and quote leaks" (seed: u64, mut t: std.Tape) {
+    let rng = std.rand.seeded(seed ^ t.pick_any() ^ 0xa0761d6478bd642f)
+
+    for _ in 0..2 {
+        let src = gen_codegen_test_doc(mut rng)
+        let gen = btempl_cli.codegen.compile_source("views/fuzz_cg.btempl", src)?
+        assert gen.code.starts_with("// Code generated by btempl")
+
+        // Check balanced quotes, valid escapes, and zero unescaped `$` in every `w.write_str("...")`.
+        assert_valid_write_str_literals(gen.code)
+    }
+}
+
+test "fuzz: codegen sourcemap bidirectional round-trip and json fidelity" (seed: u64, mut t: std.Tape) {
+    let rng = std.rand.seeded(seed ^ t.pick_any() ^ 0x2d358dccaa6c78a5)
+
+    for _ in 0..2 {
+        let src = gen_codegen_test_doc(mut rng)
+        let gen = btempl_cli.codegen.compile_source("views/fuzz_sm.btempl", src)?
+        assert gen.code.starts_with("// Code generated by btempl")
+
+        // Check every mapping in SourceMap round-trips cleanly via src_to_gen & gen_to_src.
+        let sm = gen.source_map
+        assert !sm.mappings.is_empty()
+
+        for i in 0..sm.mappings.len() {
+            let m = sm.mappings[i]
+            let gp = sm.src_to_gen(m.src_line, m.src_col)
+            assert gp == .Some(pos(m.gen_line, m.gen_col))
+            let sp = sm.gen_to_src(m.gen_line, m.gen_col)
+            assert sp == .Some(pos(m.src_line, m.src_col))
+
+            // Round-trip composition at mapping start
+            assert sm.gen_to_src(m.gen_line, m.gen_col) == .Some(pos(m.src_line, m.src_col))
+            assert sm.src_to_gen(m.src_line, m.src_col) == .Some(pos(m.gen_line, m.gen_col))
+
+            // Interior offset round-trip when not shadowed by an overlapping mapping
+            if m.length > 1 {
+                let delta = m.length / 2
+                if !has_src_collision(sm, i, m.src_line, m.src_col + delta)
+                    && !has_gen_collision(sm, i, m.gen_line, m.gen_col + delta)
+                {
+                    assert sm.src_to_gen(m.src_line, m.src_col + delta) == .Some(pos(m.gen_line, m.gen_col + delta))
+                    assert sm.gen_to_src(m.gen_line, m.gen_col + delta) == .Some(pos(m.src_line, m.src_col + delta))
+                }
+            }
+        }
+
+        // SourceMap JSON serialization round-trip preserves exact mappings and lookup behavior.
+        let roundtripped = btempl_cli.sourcemap.SourceMap.from_json(sm.to_json())?
+        assert roundtripped == sm
+    }
+}
+
+// ============================================================================
+// 4. Runtime XSS invariant property test
+// ============================================================================
+
+priv fn gen_hostile_xss_input(mut rng: std.rand.Rng) -> str {
+    let tokens: [str] = [
+        "<",
+        ">",
+        "&",
+        "\"",
+        "'",
+        "`",
+        "<script>",
+        "</script>",
+        "</ScRiPt>",
+        "<img src=x onerror=alert(1)>",
+        "\" onmouseover=\"alert(1)",
+        "' onclick='alert(1)",
+        "javascript:",
+        "JAVASCRIPT:",
+        "JaVaScRiPt:",
+        "vbscript:",
+        "VbScRiPt:",
+        "data:",
+        "DATA:",
+        "data:text/html,<script>alert(1)</script>",
+        "&#106;avascript:alert(1)",
+        "&#x6a;avascript:alert(1)",
+        "http://example.com/?a=1&b=\"2\"<3>",
+        "https://example.com/path?x=1",
+        "mailto:user@example.com",
+        "tel:+15551234",
+        "/relative/path?q=a&b=c",
+        "#frag",
+        "\\",
+        "(",
+        ")",
+        ";",
+        "{",
+        "}",
+        "\n",
+        "\r",
+        "\t",
+        " ",
+        "safe_text",
+        "café🔥",
+    ]
+
+    let count = 1 + rng.below(14)
+    let b = std.bytes.Bytes.with_capacity(count * 12)
+    for _ in 0..count {
+        let mode = rng.below(10)
+        if mode == 0 {
+            // Control bytes including NUL, SOH, VT, FF, US
+            let ctrls: [u8] = [0x00, 0x01, 0x07, 0x0b, 0x0c, 0x1b, 0x1f]
+            b.push_byte(ctrls[rng.below(ctrls.len())])
+        } else if mode == 1 {
+            // U+2028 / U+2029 JS line separators
+            b.push_byte(0xE2)
+            b.push_byte(0x80)
+            b.push_byte(if chance(mut rng, 1, 2) { 0xA8 } else { 0xA9 })
+        } else {
+            b.push_str(pick(mut rng, tokens))
+        }
+    }
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+priv fn gen_hostile_scheme_url(mut rng: std.rand.Rng) -> str {
+    let b = std.bytes.Bytes.new()
+    // Random leading whitespace and ASCII control characters
+    let pad_len = rng.below(5)
+    let pads: [u8] = [' ', '\t', '\n', '\r', 0x00, 0x01, 0x0b, 0x0c, 0x1f]
+    for _ in 0..pad_len {
+        b.push_byte(pads[rng.below(pads.len())])
+    }
+
+    let schemes: [str] = ["javascript", "vbscript", "data", "file", "blob", "ftp"]
+    let chosen = random_case_ascii(mut rng, pick(mut rng, schemes))
+    if chance(mut rng, 1, 5) {
+        // HTML numeric entity evasion prefix (OWASP filter evasion)
+        b.push_str("&#106;avascript:")
+    } else if chance(mut rng, 1, 5) {
+        // Embedded control char inside scheme name (e.g. java\tscript:)
+        b.push_str("java\tscript:")
+    } else {
+        b.push_str(chosen)
+        b.push_byte(':')
+    }
+
+    b.push_str(gen_hostile_xss_input(mut rng))
+    std.bytes.Bytes.into_str(move b) ?? ""
+}
+
+test "fuzz: runtime XSS escaping invariants for html, attr, url, js, json_script, css" (seed: u64, mut t: std.Tape) {
+    let rng = std.rand.seeded(seed ^ t.pick_any() ^ 0xe7037ed1a0b428db)
+
+    // 0) Direct tape-drawn UTF-8 payload
+    let tape_s = t.utf8(64)
+    assert !btempl.escape_html(tape_s).contains("<")
+    assert !btempl.escape_html(tape_s).contains(">")
+    assert !btempl.escape_attr(tape_s).contains("\"")
+    let tape_url_norm = normalize_url_prefix(btempl.escape_url(tape_s))
+    assert !tape_url_norm.starts_with("javascript:")
+    assert !tape_url_norm.starts_with("vbscript:")
+    assert !tape_url_norm.starts_with("data:")
+
+    // 1) General hostile payload sweep across all runtime escapers
+    for _ in 0..8 {
+        let s = gen_hostile_xss_input(mut rng)
+
+        // escape_html: never contains raw '<', '>', '"', or '\''
+        let eh = btempl.escape_html(s)
+        assert !eh.contains("<")
+        assert !eh.contains(">")
+        assert !eh.contains("\"")
+        assert !eh.contains("'")
+
+        // escape_attr: never contains raw '"', '<', '>', '\'', '`', '\n', '\r', '\t', or NUL
+        let ea = btempl.escape_attr(s)
+        assert !ea.contains("\"")
+        assert !ea.contains("<")
+        assert !ea.contains(">")
+        assert !ea.contains("'")
+        assert !ea.contains("`")
+        assert !ea.contains("\n")
+        assert !ea.contains("\r")
+        assert !ea.contains("\t")
+        assert !has_byte(ea, 0)
+
+        // escape_url: never starts with javascript:, vbscript:, or data: (even after stripping
+        // leading control chars / whitespace and lowercasing), and never leaks raw '"', '<', '>'
+        let eu = btempl.escape_url(s)
+        let eu_norm = normalize_url_prefix(eu)
+        assert !eu_norm.starts_with("javascript:")
+        assert !eu_norm.starts_with("vbscript:")
+        assert !eu_norm.starts_with("data:")
+        assert !eu.contains("\"")
+        assert !eu.contains("<")
+        assert !eu.contains(">")
+        assert !has_byte(eu, 0)
+
+        // escape_json_script: never contains raw '<', '>', '&', or U+2028/U+2029
+        let ej = btempl.escape_json_script(s)
+        assert !ej.contains("<")
+        assert !ej.contains(">")
+        assert !ej.contains("&")
+        assert !has_utf8_line_sep(ej)
+
+        // escape_js: never contains raw '<', '>', '&', NUL, or U+2028/U+2029
+        let ejs = btempl.escape_js(s)
+        assert !ejs.contains("<")
+        assert !ejs.contains(">")
+        assert !ejs.contains("&")
+        assert !has_byte(ejs, 0)
+        assert !has_utf8_line_sep(ejs)
+
+        // escape_css: never contains raw '<', '>', '"', '\'', '(', ')', ';', '{', '}', NUL
+        let ec = btempl.escape_css(s)
+        assert !ec.contains("<")
+        assert !ec.contains(">")
+        assert !ec.contains("\"")
+        assert !ec.contains("'")
+        assert !ec.contains("(")
+        assert !ec.contains(")")
+        assert !ec.contains(";")
+        assert !ec.contains("{")
+        assert !ec.contains("}")
+        assert !has_byte(ec, 0)
+    }
+
+    // 2) Targeted hostile URL scheme blocking (with random casing, padding, and control chars)
+    for _ in 0..6 {
+        let hostile_url = gen_hostile_scheme_url(mut rng)
+        let eu = btempl.escape_url(hostile_url)
+        assert eu == "about:invalid"
+        let eu_norm = normalize_url_prefix(eu)
+        assert !eu_norm.starts_with("javascript:")
+        assert !eu_norm.starts_with("vbscript:")
+        assert !eu_norm.starts_with("data:")
+    }
+
+    // 3) Safe URLs remain allowed (not rewritten to about:invalid) while still attribute-escaped
+    let safe_prefixes: [str] = [
+        "https://example.com/",
+        "http://localhost:8080/",
+        "mailto:dev@example.com?subject=",
+        "tel:+15550199",
+        "/docs/guide/",
+        "#section-",
+    ]
+    for _ in 0..4 {
+        let prefix = pick(mut rng, safe_prefixes)
+        let suffix = gen_hostile_xss_input(mut rng)
+        let url = "${prefix}${suffix}"
+        let eu = btempl.escape_url(url)
+        assert eu != "about:invalid"
+        assert !eu.contains("\"")
+        assert !eu.contains("<")
+        assert !eu.contains(">")
+    }
+}
