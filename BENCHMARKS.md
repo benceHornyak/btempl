@@ -1,10 +1,36 @@
 # Benchmarks
 
+## Blood 0.0.28 upgrade on Linux
+
+We ran `blood bench --samples=10` three times per compiler on the same AMD EPYC 9V74 cloud machine (Linux x86_64, Clang 19, `-O3`). Both versions used the benchmark sources from `d59b16e`. Each cell shows the median of the three run medians in ns/iteration, with their range in parentheses. Negative changes mean less time per iteration. Small differences can reflect cloud host variability.
+
+| Benchmark | Blood 0.0.23 | Blood 0.0.28 | Change |
+|---|---:|---:|---:|
+| `btempl_cli.bench.bench_codegen_template` | 20,836.0 (20,835.0–20,982.0) | 19,567.0 (19,524.0–19,797.0) | -6.1% |
+| `btempl_cli.bench.bench_escape_html_streaming` | 390.6 (390.3–390.6) | 379.8 (379.6–391.4) | -2.8% |
+| `btempl_cli.bench.bench_format_template` | 36,920.0 (36,663.0–38,082.0) | 35,223.0 (35,024.0–35,350.0) | -4.6% |
+| `btempl_cli.bench.bench_full_compile_pipeline` | 46,386.0 (45,930.0–46,902.0) | 45,705.0 (45,091.0–45,847.0) | -1.5% |
+| `btempl_cli.bench.bench_lex_template` | 17,805.0 (17,758.0–25,779.0) | 17,805.0 (17,638.0–18,810.0) | 0.0% |
+| `btempl_cli.bench.bench_parse_template` | 24,756.0 (23,843.0–28,115.0) | 23,809.0 (23,767.0–24,221.0) | -3.8% |
+| `btempl_cli.bench.bench_sourcemap_lookup` | 590.0 (580.3–594.0) | 564.8 (558.7–566.0) | -4.3% |
+| `btempl_ui.bench_btempl_ui_kit` | 1,298.3 (1,292.4–1,299.1) | 1,356.7 (1,333.3–1,386.3) | +4.5% |
+| `templ_ports.bench_port_ah_blog` | 1,847.5 (1,817.7–1,880.5) | 1,852.4 (1,802.4–1,890.1) | +0.3% |
+| `templ_ports.bench_port_ah_templ_official` | 934.2 (912.4–951.6) | 1,199.4 (1,185.3–1,213.9) | +28.4% |
+| `templ_ports.bench_port_conduit_feed_20` | 3,752.6 (3,717.6–3,764.0) | 3,768.7 (3,759.5–3,813.7) | +0.4% |
+| `templ_ports.bench_port_shadcn_ui` | 344.2 (306.0–424.3) | 284.1 (279.9–332.8) | -17.5% |
+| `templ_ports.bench_port_todo_htmx_50` | 3,124.8 (3,064.8–4,083.5) | 3,192.5 (3,116.3–3,308.1) | +2.2% |
+
+The largest slowdown was the official `a-h/templ` port, whose median time rose 28.4%. Its slowest 0.0.23 run was still faster than its fastest 0.0.28 run. The full compile pipeline took 1.5% less time.
+
+## Historical comparison with Go on Apple M4
+
+The following measurements used Blood 0.0.23 on a different machine. The Linux rerun covers only the Blood workspace benchmarks.
+
 `btempl` compiles `.btempl` templates ahead-of-time into native Blood code with static HTML coalescing, SIMD `find_stop_nibble` escaping, and a zero-GC streaming writer (`btempl.Writer`). Across five real-world Go `a-h/templ` repository ports, `btempl` renders **4.97×–7.48× faster** than Go `github.com/a-h/templ v0.3.1118` with **0 allocations and 0 heap bytes per iteration** (verified with Blood's `@budget(max_heap_allocs: 0)`).
 
 ---
 
-## Test Environment
+### Test Environment
 
 | Component | Configuration |
 |---|---|
@@ -14,7 +40,7 @@
 
 ---
 
-## Head-to-Head vs Go `a-h/templ v0.3.1118`
+### Head-to-Head vs Go `a-h/templ v0.3.1118`
 
 Each benchmark ports a real-world Go `templ` template from public GitHub repositories into [`examples/templ-ports/`](./examples/templ-ports/) and compares identical HTML output and data payloads.
 
@@ -28,7 +54,7 @@ Each benchmark ports a real-world Go `templ` template from public GitHub reposit
 
 ---
 
-## All 13 Benchmarks × 10 Samples
+### All 13 Benchmarks × 10 Samples
 
 Complete `blood bench --samples=10` results covering runtime rendering, `pkg/btempl_ui` 10-component composition, SIMD HTML escaping, line-indexed binary-search source map lookup, and the full compiler/formatter pipeline (`ns/iter` for timing):
 
@@ -50,7 +76,7 @@ Complete `blood bench --samples=10` results covering runtime rendering, `pkg/bte
 
 ---
 
-## Why `btempl` Achieves 4.97×–7.48× Speedup & 0 Allocs/Iter
+### Why `btempl` Achieves 4.97×–7.48× Speedup & 0 Allocs/Iter
 
 1. **SIMD Nibble-Mask Escaping (`std.bytes.find_stop_nibble`):**
    `write_escaped_html`, `write_escaped_attr`, and `write_escaped_json_script` scan input bytes with compile-time 16-byte SIMD nibble masks and flush contiguous safe spans in a single bulk `memcpy` — skipping straight to a single copy when no HTML-special bytes appear.

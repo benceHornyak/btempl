@@ -6,7 +6,7 @@ Thank you for your interest in contributing to **`btempl`**! This guide covers t
 
 ## Prerequisites
 
-- **Blood `v0.0.23`** (required) — verify with `blood --version`.
+- **Blood `v0.0.28`** (required) — verify with `blood --version`.
 - **Git** — for branching and Conventional Commit history.
 - **Optional**:
   - **Go `1.26+`** if you want to run the head-to-head Go `a-h/templ` comparison benchmarks in `examples/templ-ports/`.
@@ -78,7 +78,7 @@ Examples:
 
 ## Running Benchmarks
 
-Run the full 12-benchmark suite with 10 samples from the repository root:
+Run the full 13-benchmark suite with 10 samples from the repository root:
 
 ```bash
 blood bench --samples=10

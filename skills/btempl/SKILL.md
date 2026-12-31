@@ -5,7 +5,7 @@ description: Write, format, compile, test, and debug .btempl HTML templates in B
 
 # btempl
 
-Ahead-of-time HTML templating compiler (`btempl` v0.1.0) and zero-GC streaming runtime (`pkg/btempl`, `caps: []`) for **Blood `v0.0.23`**. `.btempl` files compile to sibling `*_templ.blood` files with static HTML coalescing, context-aware XSS/URL escaping, and bidirectional `SourceMap` tracking.
+Ahead-of-time HTML templating compiler (`btempl` v0.1.0) and zero-GC streaming runtime (`pkg/btempl`, `caps: []`) for **Blood `v0.0.28`**. `.btempl` files compile to sibling `*_templ.blood` files with static HTML coalescing, context-aware XSS/URL escaping, and bidirectional `SourceMap` tracking.
 
 - **Inner loop:** edit `.btempl` -> `btempl generate` (or `btempl generate --watch`) -> `blood test`.
 - **CI / Finish gate:** `btempl fmt --check`, `btempl generate`, `blood check`, `blood test`.

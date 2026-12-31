@@ -10,7 +10,7 @@ Templates live in `.btempl` files and compile ahead-of-time into idiomatic, type
 
 ## Quickstart
 
-Install `btempl` in one line (downloads a verified release binary when available, or builds automatically with Blood `0.0.23`):
+Install `btempl` in one line (downloads a verified release binary when available, or builds automatically with Blood `0.0.28`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/benceHornyak/btempl/main/install.sh | sh
@@ -22,7 +22,11 @@ Options: `--version v0.1.0`, `--dir /usr/local/bin`, `--from-source`.
 
 ---
 
-## Performance vs Go `templ`
+## Performance
+
+[Blood 0.0.28 vs 0.0.23 on Linux](./BENCHMARKS.md#blood-0028-upgrade-on-linux) covers all 13 workspace benchmarks. Median time fell 6.1% for code generation and rose 28.4% for the official `a-h/templ` example.
+
+### Earlier comparison with Go `templ`
 
 On Apple M4 (`darwin/arm64`, Blood `0.0.23 -O3` vs Go `1.26.0` + `github.com/a-h/templ v0.3.1118`, 10 samples), `btempl` renders **4.97×–7.48× faster** with **0 allocations and 0 heap bytes per iteration** (verified via `@budget(max_heap_allocs: 0)`) across 5 real-world Go `templ` repository ports in [`examples/templ-ports/`](./examples/templ-ports/):
 
