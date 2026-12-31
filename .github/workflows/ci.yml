@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 env:
-  BLOOD_VERSION: "0.0.23"
-  BLOOD_SHA256: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_SHA256: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
 
 jobs:
   ci:
@@ -22,7 +22,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Blood v0.0.23
+      - name: Install Blood v0.0.28
         run: |
           ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
           URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}"

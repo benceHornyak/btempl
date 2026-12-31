@@ -18,18 +18,18 @@ jobs:
         include:
           - os: macos-15
             target: macos-arm64
-            blood_archive: blood-0.0.23-macos-arm64.tar.gz
+            blood_archive: blood-0.0.28-macos-arm64.tar.gz
           - os: ubuntu-24.04
             target: linux-x86_64
-            blood_archive: blood-0.0.23-linux-x86_64.tar.gz
+            blood_archive: blood-0.0.28-linux-x86_64.tar.gz
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Blood v0.0.23
+      - name: Install Blood v0.0.28
         run: |
           set -eu
-          base="https://github.com/anomalyco/blood/releases/download/v0.0.23"
+          base="https://github.com/anomalyco/blood/releases/download/v0.0.28"
           tmp="$(mktemp -d)"
           curl -fsSL "$base/${{ matrix.blood_archive }}" -o "$tmp/${{ matrix.blood_archive }}"
           curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
